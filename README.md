@@ -362,7 +362,11 @@ Deterministic tasks run in a sandboxed JavaScript runtime:
     private, loopback, link-local, multicast, documentation and reserved ranges — plus IPv6
     forms that wrap IPv4 addresses — are rejected, and the request connects directly to the
     validated IP.
-14. **Redirects, response codes, and encodings.** Redirects are not followed; HTTP 3xx status codes
+14. **Redirects, response codes, and encodings.** When the host has several addresses, all of them are
+    checked and tried in turn, IPv4 first, while the connection itself fails (refused, unreachable or
+    timed out). Once an address accepts the connection its answer is final. If the worker has no route
+    to any of the addresses (for example an IPv6-only target on an IPv4-only host), that is a fault of
+    this host: it casts no vote. Redirects are not followed; HTTP 3xx status codes
     are treated as a mismatch. Definitive 4xx statuses (for example 404 or 410) and other
     non-2xx responses are also mismatches. Statuses 401, 403, 408, 429, 451 and anything
     from 500 up, DNS failures, timeouts, and network errors are treated as transient: the worker retries for up to `min(RETRIEVAL_RETRY_BUDGET_S, challenge window / 2)`

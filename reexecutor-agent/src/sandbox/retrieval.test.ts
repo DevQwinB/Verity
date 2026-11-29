@@ -13,10 +13,12 @@ import {
   getPinned,
   hasConnectivity,
   isInconclusiveStatus,
+  isNoRouteError,
   isPrivateAddress,
   RETRIEVAL_USER_AGENT,
   resolvePointer,
   resolvePublicTarget,
+  RetrievalHostError,
   RetrievalTransientError,
   runRetrieval,
   warnIfProbePrivateAndNoInternet,
@@ -889,4 +891,109 @@ test("a corrupt gzip body on a 200 gives a plain Error", async () => {
     server.closeAllConnections();
     server.close();
   }
+});
+
+describe("getPinned with several checked addresses", () => {
+  const target = (port: number, ...addresses: string[]) => ({
+    url: new URL(`http://example.com:${port}/`),
+    address: addresses[0],
+    family: 4 as const,
+    addresses: addresses.map((address) => ({ address, family: (address.includes(":") ? 6 : 4) as 4 | 6 })),
+  });
+
+  async function serve(handler: http.RequestListener, host = "127.0.0.1") {
+    const server = http.createServer(handler);
+    await new Promise<void>((resolve) => server.listen(0, host, resolve));
+    const { port } = server.address() as AddressInfo;
+    return {
+      port,
+      stop: () => {
+        server.closeAllConnections();
+        server.close();
+      },
+    };
+  }
+
+  it("succeeds via the second address when the first refuses the connection", async () => {
+    const server = await serve((_req, res) => res.end("ok from the second address"));
+    try {
+      const res = await getPinned(target(server.port, "127.0.0.2", "127.0.0.1"), 5000);
+      assert.equal(res.status, 200);
+      assert.equal(res.body, "ok from the second address");
+      assert.equal(res.address, "127.0.0.1");
+    } finally {
+      server.stop();
+    }
+  });
+
+  for (const status of [302, 404, 503]) {
+    it(`treats HTTP ${status} from the first address as final`, async () => {
+      let requests = 0;
+      const server = await serve((_req, res) => {
+        requests++;
+        res.writeHead(status, { location: "/other" });
+        res.end();
+      });
+      try {
+        const res = await getPinned(target(server.port, "127.0.0.1", "127.0.0.1"), 5000);
+        assert.equal(res.status, status);
+        assert.equal(requests, 1);
+      } finally {
+        server.stop();
+      }
+    });
+  }
+
+  it("does not move on once an address has accepted the connection", async () => {
+    let requests = 0;
+    const server = await serve((req) => {
+      requests++;
+      req.socket.destroy();
+    });
+    try {
+      await assert.rejects(getPinned(target(server.port, "127.0.0.1", "127.0.0.1"), 5000), RetrievalTransientError);
+      assert.equal(requests, 1);
+    } finally {
+      server.stop();
+    }
+  });
+
+  // A TCP connect to the broadcast address fails at once with ENETUNREACH on any
+  // host, the same way an IPv6 address does on a host with no IPv6 route.
+  it("rejects with RetrievalHostError when no address can be routed to", async () => {
+    await assert.rejects(getPinned(target(80, "255.255.255.255", "255.255.255.255"), 5000), (err: Error) => {
+      assert(err instanceof RetrievalHostError, `expected RetrievalHostError, got ${err.constructor.name}: ${err.message}`);
+      assert(!(err instanceof RetrievalTransientError));
+      assert.match(err.message, /ENETUNREACH/);
+      return true;
+    });
+  });
+
+  it("stays transient when only some addresses are unroutable", async () => {
+    // 127.0.0.2 refuses, so the host could route to one of them.
+    const server = await serve((_req, res) => res.end("ok"));
+    try {
+      await assert.rejects(
+        getPinned(target(server.port, "255.255.255.255", "127.0.0.2"), 5000),
+        (err: Error) => err instanceof RetrievalTransientError && /ECONNREFUSED/.test(err.message)
+      );
+    } finally {
+      server.stop();
+    }
+  });
+
+  it("classifies only missing-route codes as no-route errors", () => {
+    for (const code of ["ENETUNREACH", "EADDRNOTAVAIL"]) assert.equal(isNoRouteError({ code }), true);
+    for (const code of ["ECONNREFUSED", "EHOSTUNREACH", "ETIMEDOUT", undefined]) {
+      assert.equal(isNoRouteError({ code }), false);
+    }
+  });
+
+  it("keeps every checked address, the first one repeated as target.address", async () => {
+    const resolved = await resolvePublicTarget("http://localhost:1/", { allowPrivate: true });
+    assert.ok(resolved.addresses.length >= 1);
+    assert.deepEqual(resolved.addresses[0], { address: resolved.address, family: resolved.family });
+    const families = resolved.addresses.map((a) => a.family);
+    assert.deepEqual(families, [...families].sort((a, b) => a - b), "IPv4 comes before IPv6");
+  });
 });
