@@ -2,7 +2,27 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, it, test } from "node:test";
-import { RetrievalHostError, RetrievalTransientError, getPinned, hasConnectivity, isInconclusiveStatus, isNoRouteError, isPrivateAddress, resolvePointer, resolvePublicTarget, runRetrieval } from "./retrieval.js";
+import zlib from "node:zlib";
+import { Networks } from "@stellar/stellar-sdk";
+import { NO_OUTPUT_HASH } from "../vote.js";
+import { canonicalHash } from "./canonical.js";
+import {
+  assertOutboundConnectivity,
+  decideRetrievalTargetUnreachable,
+  defaultInternetCheckUrl,
+  getPinned,
+  hasConnectivity,
+  isInconclusiveStatus,
+  isNoRouteError,
+  isPrivateAddress,
+  RETRIEVAL_USER_AGENT,
+  resolvePointer,
+  resolvePublicTarget,
+  RetrievalHostError,
+  RetrievalTransientError,
+  runRetrieval,
+  warnIfProbePrivateAndNoInternet,
+} from "./retrieval.js";
 
 describe("isInconclusiveStatus", () => {
   const testCases: Array<{ status: number; expected: boolean }> = [
@@ -135,196 +155,7 @@ describe("resolvePointer", () => {
       );
     }
   });
-});
 
-describe("isInconclusiveStatus", () => {
-  const testCases: Array<{ status: number; expected: boolean }> = [
-    // Inconclusive statuses specified by the issue
-    { status: 401, expected: true },
-    { status: 403, expected: true },
-    { status: 408, expected: true },
-    { status: 429, expected: true },
-    { status: 451, expected: true },
-    { status: 500, expected: true },
-    { status: 502, expected: true },
-    { status: 503, expected: true },
-    { status: 599, expected: true },
-
-    // Definitive non-inconclusive statuses
-    { status: 200, expected: false },
-    { status: 204, expected: false },
-    { status: 301, expected: false },
-    { status: 400, expected: false },
-    { status: 404, expected: false },
-    { status: 410, expected: false },
-    { status: 418, expected: false },
-  ];
-
-  for (const { status, expected } of testCases) {
-    it(`returns ${expected} for HTTP ${status}`, () => {
-      assert.equal(isInconclusiveStatus(status), expected);
-    });
-  }
-});
-
-describe("runRetrieval DNS resolution", () => {
-  it("rejects with RetrievalTransientError when host does not exist (.invalid TLD)", async () => {
-    await assert.rejects(
-      async () => {
-        await runRetrieval({ url: "http://does-not-exist.invalid/" });
-      },
-      (err: unknown) => {
-        assert(err instanceof RetrievalTransientError, `expected RetrievalTransientError, got ${String(err)}`);
-        assert(/could not resolve does-not-exist\.invalid/i.test((err as Error).message));
-        return true;
-      }
-    );
-  });
-
-  it("still throws a plain Error for private addresses and invalid protocols", async () => {
-    await assert.rejects(
-      async () => {
-        await runRetrieval({ url: "ftp://example.com/file" });
-      },
-      (err: unknown) => {
-        assert(!(err instanceof RetrievalTransientError), "should be a plain Error");
-        assert(err instanceof Error);
-        assert(/unsupported retrieval protocol/i.test(err.message));
-        return true;
-      }
-    );
-
-    await assert.rejects(
-      async () => {
-        await runRetrieval({ url: "http://127.0.0.1:8080/data" });
-      },
-      (err: unknown) => {
-        assert(!(err instanceof RetrievalTransientError), "should be a plain Error");
-        assert(err instanceof Error);
-        assert(/non-public address/i.test(err.message));
-        return true;
-      }
-    );
-  });
-});
-
-describe("isPrivateAddress", () => {
-  const privateIps = [
-    "10.0.0.1",
-    "127.0.0.1",
-    "0.0.0.0",
-    "172.16.0.1",
-    "172.31.255.255",
-    "192.168.1.1",
-    "169.254.169.254",
-    "100.64.0.1",
-    "100.127.255.255",
-    "::1",
-    "::",
-    "fc00::1",
-    "fd12::1",
-    "fe80::1",
-    "::ffff:10.0.0.1",
-    "FD00::1",
-    "::FFFF:10.0.0.1",
-    // Ranges the first version of the check missed
-    "198.18.0.1",
-    "224.0.0.1",
-    "255.255.255.255",
-    "fec0::1",
-    "ff02::1",
-    "::ffff:7f00:1",
-    "::ffff:a9fe:a9fe",
-    "64:ff9b::a9fe:a9fe",
-    "2002:7f00:1::",
-    "not-an-ip",
-  ];
-
-  for (const ip of privateIps) {
-    it(`returns true for private IP ${ip}`, () => {
-      assert.equal(isPrivateAddress(ip), true);
-    });
-  }
-
-  const publicIps = [
-    "8.8.8.8",
-    "1.1.1.1",
-    "11.0.0.1",
-    "172.15.255.255",
-    "172.32.0.1",
-    "100.63.255.255",
-    "100.128.0.1",
-    "192.169.1.1",
-    "169.253.1.1",
-    "2001:4860:4860::8888",
-    "2606:4700::1111",
-    "198.20.0.0",
-    "::ffff:808:808",
-    "64:ff9b::808:808",
-  ];
-
-  for (const ip of publicIps) {
-    it(`returns false for public IP ${ip}`, () => {
-      assert.equal(isPrivateAddress(ip), false);
-    });
-  }
-});
-
-describe("resolvePublicTarget", () => {
-  it("rejects invalid URL with exact error message", async () => {
-    await assert.rejects(
-      () => resolvePublicTarget("not a url"),
-      (err: Error) => err.message === "retrieval url is not a valid URL: not a url",
-    );
-  });
-
-  it("rejects unsupported protocols with exact error message", async () => {
-    await assert.rejects(
-      () => resolvePublicTarget("ftp://8.8.8.8/x"),
-      (err: Error) => err.message === "unsupported retrieval protocol: ftp:",
-    );
-    await assert.rejects(
-      () => resolvePublicTarget("file:///etc/hosts"),
-      (err: Error) => err.message === "unsupported retrieval protocol: file:",
-    );
-  });
-
-  it("rejects loopback and private addresses including normalised spellings", async () => {
-    const blocked = [
-      { raw: "http://127.0.0.1/", host: "127.0.0.1" },
-      { raw: "http://[::1]/", host: "::1" },
-      { raw: "http://0x7f.0.0.1/", host: "127.0.0.1" },
-      { raw: "http://2130706433/", host: "127.0.0.1" },
-      { raw: "http://10.1.2.3/", host: "10.1.2.3" },
-    ];
-
-    for (const { raw, host } of blocked) {
-      await assert.rejects(
-        () => resolvePublicTarget(raw),
-        (err: Error) =>
-          err.message === `retrieval target ${host} resolves to a non-public address`,
-      );
-    }
-  });
-
-  it("resolves public IPv4 literal target", async () => {
-    const raw = "https://8.8.8.8/path?x=1";
-    const res = await resolvePublicTarget(raw);
-    assert.equal(res.url.href, raw);
-    assert.equal(res.address, "8.8.8.8");
-    assert.equal(res.family, 4);
-  });
-
-  it("resolves public IPv6 literal target", async () => {
-    const raw = "http://[2001:4860:4860::8888]/";
-    const res = await resolvePublicTarget(raw);
-    assert.equal(res.url.href, raw);
-    assert.equal(res.address, "2001:4860:4860::8888");
-    assert.equal(res.family, 6);
-  });
-});
-
-describe("resolvePointer", () => {
   it("returns the document itself for an empty pointer (same reference)", () => {
     const doc = { a: 1, b: [2, 3] };
     assert.equal(resolvePointer(doc, ""), doc);
@@ -392,6 +223,150 @@ describe("resolvePointer", () => {
   });
 });
 
+describe("isPrivateAddress", () => {
+  const privateIps = [
+    "10.0.0.1",
+    "127.0.0.1",
+    "0.0.0.0",
+    "172.16.0.1",
+    "172.31.255.255",
+    "192.168.1.1",
+    "169.254.169.254",
+    "100.64.0.1",
+    "100.127.255.255",
+    "::1",
+    "::",
+    "fc00::1",
+    "fd12::1",
+    "fe80::1",
+    "::ffff:10.0.0.1",
+    "FD00::1",
+    "::FFFF:10.0.0.1",
+    // Ranges the first version of the check missed
+    "192.0.0.1",
+    "192.0.2.1",
+    "192.88.99.1",
+    "198.18.0.1",
+    "198.51.100.1",
+    "203.0.113.1",
+    "224.0.0.1",
+    "240.0.0.1",
+    "255.255.255.255",
+    "100::1",
+    "2001:db8::1",
+    "fec0::1",
+    "ff02::1",
+    "::ffff:7f00:1",
+    "::ffff:a9fe:a9fe",
+    "64:ff9b::a9fe:a9fe",
+    "2002:7f00:1::",
+    // Non-global IANA IPv6 special-purpose blocks
+    "64:ff9b:1::a9fe:a9fe",
+    "64:ff9b:1::808:808",
+    "::ffff:0:7f00:1",
+    "::ffff:0:127.0.0.1",
+    "::ffff:0:808:808",
+    "2001:0:4136:e378::1",
+    "2001:2::1",
+    "2001:10::1",
+    "3fff::1",
+    "5f00::1",
+    "::8.8.8.8",
+    "not-an-ip",
+  ];
+
+  for (const ip of privateIps) {
+    it(`returns true for private IP ${ip}`, () => {
+      assert.equal(isPrivateAddress(ip), true);
+    });
+  }
+
+  const publicIps = [
+    "8.8.8.8",
+    "1.1.1.1",
+    "11.0.0.1",
+    "172.15.255.255",
+    "172.32.0.1",
+    "100.63.255.255",
+    "100.128.0.1",
+    "192.169.1.1",
+    "169.253.1.1",
+    "2001:4860:4860::8888",
+    "2606:4700::1111",
+    "2606:4700:4700::1111",
+    "2001:2:1::1",
+    "2001:20::1",
+    "3fff:1000::1",
+    "5f01::1",
+    "198.20.0.0",
+    "::ffff:808:808",
+    "64:ff9b::808:808",
+    "2002:808:808::",
+  ];
+
+  for (const ip of publicIps) {
+    it(`returns false for public IP ${ip}`, () => {
+      assert.equal(isPrivateAddress(ip), false);
+    });
+  }
+});
+
+describe("resolvePublicTarget", () => {
+  it("rejects invalid URL with exact error message", async () => {
+    await assert.rejects(
+      () => resolvePublicTarget("not a url"),
+      (err: Error) => err.message === "retrieval url is not a valid URL: not a url",
+    );
+  });
+
+  it("rejects unsupported protocols with exact error message", async () => {
+    await assert.rejects(
+      () => resolvePublicTarget("ftp://8.8.8.8/x"),
+      (err: Error) => err.message === "unsupported retrieval protocol: ftp:",
+    );
+    await assert.rejects(
+      () => resolvePublicTarget("file:///etc/hosts"),
+      (err: Error) => err.message === "unsupported retrieval protocol: file:",
+    );
+  });
+
+  it("rejects loopback and private addresses including normalised spellings", async () => {
+    const blocked = [
+      { raw: "http://127.0.0.1/", host: "127.0.0.1" },
+      { raw: "http://[::1]/", host: "::1" },
+      { raw: "http://0x7f.0.0.1/", host: "127.0.0.1" },
+      { raw: "http://2130706433/", host: "127.0.0.1" },
+      { raw: "http://10.1.2.3/", host: "10.1.2.3" },
+      { raw: "http://[64:ff9b:1::a9fe:a9fe]/", host: "64:ff9b:1::a9fe:a9fe" },
+      { raw: "http://[::ffff:0:7f00:1]/", host: "::ffff:0:7f00:1" },
+    ];
+
+    for (const { raw, host } of blocked) {
+      await assert.rejects(
+        () => resolvePublicTarget(raw),
+        (err: Error) =>
+          err.message === `retrieval target ${host} resolves to a non-public address`,
+      );
+    }
+  });
+
+  it("resolves public IPv4 literal target", async () => {
+    const raw = "https://8.8.8.8/path?x=1";
+    const res = await resolvePublicTarget(raw);
+    assert.equal(res.url.href, raw);
+    assert.equal(res.address, "8.8.8.8");
+    assert.equal(res.family, 4);
+  });
+
+  it("resolves public IPv6 literal target", async () => {
+    const raw = "http://[2001:4860:4860::8888]/";
+    const res = await resolvePublicTarget(raw);
+    assert.equal(res.url.href, raw);
+    assert.equal(res.address, "2001:4860:4860::8888");
+    assert.equal(res.family, 6);
+  });
+});
+
 describe("runRetrieval argument shape rejections", () => {
   it("rejects undefined or missing spec before network access", async () => {
     await assert.rejects(
@@ -412,77 +387,6 @@ describe("runRetrieval argument shape rejections", () => {
   });
 });
 
-describe("isInconclusiveStatus", () => {
-  const testCases: Array<{ status: number; expected: boolean }> = [
-    // Inconclusive statuses specified by the issue
-    { status: 401, expected: true },
-    { status: 403, expected: true },
-    { status: 408, expected: true },
-    { status: 429, expected: true },
-    { status: 451, expected: true },
-    { status: 500, expected: true },
-    { status: 502, expected: true },
-    { status: 503, expected: true },
-    { status: 599, expected: true },
-
-    // Definitive non-inconclusive statuses
-    { status: 200, expected: false },
-    { status: 204, expected: false },
-    { status: 301, expected: false },
-    { status: 400, expected: false },
-    { status: 404, expected: false },
-    { status: 410, expected: false },
-    { status: 418, expected: false },
-  ];
-
-  for (const { status, expected } of testCases) {
-    it(`returns ${expected} for HTTP ${status}`, () => {
-      assert.equal(isInconclusiveStatus(status), expected);
-    });
-  }
-});
-
-describe("runRetrieval DNS resolution", () => {
-  it("rejects with RetrievalTransientError when host does not exist (.invalid TLD)", async () => {
-    await assert.rejects(
-      async () => {
-        await runRetrieval({ url: "http://does-not-exist.invalid/" });
-      },
-      (err: unknown) => {
-        assert(err instanceof RetrievalTransientError, `expected RetrievalTransientError, got ${String(err)}`);
-        assert(/could not resolve does-not-exist\.invalid/i.test((err as Error).message));
-        return true;
-      }
-    );
-  });
-
-  it("still throws a plain Error for private addresses and invalid protocols", async () => {
-    await assert.rejects(
-      async () => {
-        await runRetrieval({ url: "ftp://example.com/file" });
-      },
-      (err: unknown) => {
-        assert(!(err instanceof RetrievalTransientError), "should be a plain Error");
-        assert(err instanceof Error);
-        assert(/unsupported retrieval protocol/i.test(err.message));
-        return true;
-      }
-    );
-
-    await assert.rejects(
-      async () => {
-        await runRetrieval({ url: "http://127.0.0.1:8080/data" });
-      },
-      (err: unknown) => {
-        assert(!(err instanceof RetrievalTransientError), "should be a plain Error");
-        assert(err instanceof Error);
-        assert(/non-public address/i.test(err.message));
-        return true;
-      }
-    );
-  });
-});
-
 async function listen(): Promise<{ server: http.Server; url: string }> {
   const server = http.createServer((_req, res) => res.end("ok"));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -497,7 +401,7 @@ function close(server: http.Server): Promise<void> {
 test("hasConnectivity reaches an operator-configured loopback URL", async () => {
   const { server, url } = await listen();
   try {
-    assert.equal(await hasConnectivity(url), true);
+    assert.deepEqual(await hasConnectivity(url), { reachable: true, public: false });
   } finally {
     await close(server);
   }
@@ -506,7 +410,205 @@ test("hasConnectivity reaches an operator-configured loopback URL", async () => 
 test("hasConnectivity is false when nothing answers", async () => {
   const { server, url } = await listen();
   await close(server);
-  assert.equal(await hasConnectivity(url), false);
+  assert.deepEqual(await hasConnectivity(url), { reachable: false, public: false });
+});
+
+describe("defaultInternetCheckUrl", () => {
+  it("defaults to Horizon testnet when passphrase is unset or testnet", () => {
+    assert.equal(defaultInternetCheckUrl(), "https://horizon-testnet.stellar.org");
+    assert.equal(defaultInternetCheckUrl("Test SDF Network ; September 2015"), "https://horizon-testnet.stellar.org");
+  });
+
+  it("selects Horizon mainnet when passphrase is mainnet", () => {
+    assert.equal(defaultInternetCheckUrl(Networks.PUBLIC), "https://horizon.stellar.org");
+  });
+});
+
+describe("assertOutboundConnectivity and decideRetrievalTargetUnreachable", () => {
+  it("does not vote when primary probe fails", async () => {
+    const probe = async () => ({ reachable: false, public: false });
+    await assert.rejects(
+      () =>
+        decideRetrievalTargetUnreachable({
+          message: "ENOTFOUND",
+          budget: 120,
+          connectivityUrl: "http://127.0.0.1:8000/",
+          internetUrl: "https://horizon-testnet.stellar.org",
+          probe,
+        }),
+      (err: Error) =>
+        err.message === "retrieval inconclusive (ENOTFOUND) and this host has no outbound connectivity; not voting"
+    );
+  });
+
+  it("does not vote when only a private probe succeeds and secondary probe fails", async () => {
+    const probe = async (url: string) => {
+      if (url === "http://127.0.0.1:8000/") {
+        return { reachable: true, public: false };
+      }
+      return { reachable: false, public: false };
+    };
+
+    await assert.rejects(
+      () =>
+        decideRetrievalTargetUnreachable({
+          message: "ETIMEDOUT",
+          budget: 120,
+          connectivityUrl: "http://127.0.0.1:8000/",
+          internetUrl: "https://horizon-testnet.stellar.org",
+          probe,
+        }),
+      (err: Error) =>
+        err.message === "retrieval inconclusive (ETIMEDOUT) and this host has no public internet access; not voting"
+    );
+  });
+
+  it("does not vote when secondary probe resolves to a non-public address", async () => {
+    const probe = async (url: string) => {
+      if (url === "http://127.0.0.1:8000/") {
+        return { reachable: true, public: false };
+      }
+      return { reachable: true, public: false };
+    };
+
+    await assert.rejects(
+      () =>
+        decideRetrievalTargetUnreachable({
+          message: "ECONNREFUSED",
+          budget: 120,
+          connectivityUrl: "http://127.0.0.1:8000/",
+          internetUrl: "http://192.168.1.1/",
+          probe,
+        }),
+      (err: Error) =>
+        err.message === "retrieval inconclusive (ECONNREFUSED) and this host has no public internet access; not voting"
+    );
+  });
+
+  it("votes mismatch when default public RPC URL succeeds without probing secondary", async () => {
+    let secondaryProbed = false;
+    const probe = async (url: string) => {
+      if (url === "https://soroban-testnet.stellar.org") {
+        return { reachable: true, public: true };
+      }
+      secondaryProbed = true;
+      return { reachable: false, public: false };
+    };
+
+    const result = await decideRetrievalTargetUnreachable({
+      message: "connect ETIMEDOUT 1.2.3.4:443",
+      budget: 120,
+      connectivityUrl: "https://soroban-testnet.stellar.org",
+      internetUrl: "https://horizon-testnet.stellar.org",
+      probe,
+    });
+
+    assert.equal(secondaryProbed, false);
+    assert.equal(result.outputHash, NO_OUTPUT_HASH);
+    assert.equal(
+      result.engine,
+      "retrieval failed: target unreachable for 120s while this host was online (connect ETIMEDOUT 1.2.3.4:443)"
+    );
+  });
+
+  it("votes mismatch when private primary probe and public secondary probe both succeed", async () => {
+    const probe = async (url: string) => {
+      if (url === "http://127.0.0.1:8000/") {
+        return { reachable: true, public: false };
+      }
+      if (url === "https://horizon-testnet.stellar.org") {
+        return { reachable: true, public: true };
+      }
+      return { reachable: false, public: false };
+    };
+
+    const result = await decideRetrievalTargetUnreachable({
+      message: "connect ETIMEDOUT 1.2.3.4:443",
+      budget: 120,
+      connectivityUrl: "http://127.0.0.1:8000/",
+      internetUrl: "https://horizon-testnet.stellar.org",
+      probe,
+    });
+
+    assert.equal(result.outputHash, NO_OUTPUT_HASH);
+    assert.equal(
+      result.engine,
+      "retrieval failed: target unreachable for 120s while this host was online (connect ETIMEDOUT 1.2.3.4:443)"
+    );
+  });
+});
+
+describe("warnIfProbePrivateAndNoInternet", () => {
+  it("logs a warning when configured probe is private and no public probe is reachable", async () => {
+    const warnings: string[] = [];
+    const probe = async (url: string) => {
+      if (url === "http://127.0.0.1:8000/") {
+        return { reachable: true, public: false };
+      }
+      return { reachable: false, public: false };
+    };
+
+    await warnIfProbePrivateAndNoInternet(
+      "http://127.0.0.1:8000/",
+      "https://horizon-testnet.stellar.org",
+      probe,
+      { warn: (msg) => warnings.push(msg) }
+    );
+
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /resolves to a private address/);
+    assert.match(warnings[0], /no public probe is reachable/);
+  });
+
+  it("logs a warning when configured probe is private and secondary probe is also private", async () => {
+    const warnings: string[] = [];
+    const probe = async (url: string) => {
+      return { reachable: true, public: false };
+    };
+
+    await warnIfProbePrivateAndNoInternet(
+      "http://127.0.0.1:8000/",
+      "http://192.168.1.1/",
+      probe,
+      { warn: (msg) => warnings.push(msg) }
+    );
+
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /no public probe is reachable/);
+  });
+
+  it("does not warn when configured probe is private but public probe is reachable", async () => {
+    const warnings: string[] = [];
+    const probe = async (url: string) => {
+      if (url === "http://127.0.0.1:8000/") {
+        return { reachable: true, public: false };
+      }
+      return { reachable: true, public: true };
+    };
+
+    await warnIfProbePrivateAndNoInternet(
+      "http://127.0.0.1:8000/",
+      "https://horizon-testnet.stellar.org",
+      probe,
+      { warn: (msg) => warnings.push(msg) }
+    );
+
+    assert.equal(warnings.length, 0);
+  });
+
+  it("does not warn when configured probe is public", async () => {
+    const warnings: string[] = [];
+    const probe = async () => ({ reachable: true, public: true });
+
+    await warnIfProbePrivateAndNoInternet(
+      "https://8.8.8.8/",
+      "https://horizon-testnet.stellar.org",
+      probe,
+      { warn: (msg) => warnings.push(msg) }
+    );
+
+    assert.equal(warnings.length, 0);
+  });
 });
 
 test("runRetrieval still refuses a loopback target", async () => {
@@ -543,81 +645,355 @@ test("getPinned gives up on a server that keeps dripping bytes past the overall 
   }
 });
 
-test("getPinned given target with ['127.0.0.2', '127.0.0.1'] succeeds via second address when server listens only on 127.0.0.1", async () => {
-  const server = http.createServer((_req, res) => {
-    res.writeHead(200, { "content-type": "text/plain" });
-    res.end("ok from 127.0.0.1");
+test("getPinned sends the documented User-Agent and Accept headers and no Authorization header", async () => {
+  let receivedHeaders: http.IncomingHttpHeaders | undefined;
+  const server = http.createServer((req, res) => {
+    receivedHeaders = req.headers;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end('{"ok":true}');
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const { port } = server.address() as AddressInfo;
-    const target = {
-      url: new URL(`http://example.com:${port}/`),
-      addresses: ["127.0.0.2", "127.0.0.1"],
-      address: "127.0.0.2",
-      family: 4 as const,
-    };
-    const res = await getPinned(target, 5000);
+    const url = `http://127.0.0.1:${port}/`;
+    const res = await getPinned(await resolvePublicTarget(url, { allowPrivate: true }));
     assert.equal(res.status, 200);
-    assert.equal(res.body, "ok from 127.0.0.1");
+    assert.equal(res.body, '{"ok":true}');
+    assert.ok(receivedHeaders);
+    assert.equal(receivedHeaders["user-agent"], RETRIEVAL_USER_AGENT);
+    assert.equal(receivedHeaders["user-agent"], "Verity-Reexecutor/1 (+https://github.com/DevQwinB/Verity)");
+    assert.equal(receivedHeaders.accept, "application/json, text/plain;q=0.9, */*;q=0.1");
+    assert.equal(receivedHeaders.authorization, undefined);
+    assert.equal(receivedHeaders.cookie, undefined);
+  } finally {
+    await close(server);
+  }
+});
+
+describe("runRetrieval URL credentials rejection", () => {
+  for (const url of [
+    "https://u:p@example.com/",
+    "https://u@example.com/",
+    "https://:p@example.com/",
+    "https://u:p@does-not-exist.invalid/",
+  ]) {
+    it(`rejects ${url} with a plain Error before any network call`, async () => {
+      await assert.rejects(
+        () => runRetrieval({ url }),
+        (err: unknown) => {
+          assert(!(err instanceof RetrievalTransientError), "should be a plain Error, not RetrievalTransientError");
+          assert(err instanceof Error);
+          assert.equal(err.message, "retrieval url must not contain credentials");
+          return true;
+        }
+      );
+    });
+  }
+
+  it("never connects to a server when the URL contains credentials", async () => {
+    let hits = 0;
+    const server = http.createServer((_req, res) => {
+      hits += 1;
+      res.end("ok");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      await assert.rejects(
+        () => runRetrieval({ url: `http://u:p@127.0.0.1:${port}/` }),
+        (err: unknown) => {
+          assert(!(err instanceof RetrievalTransientError), "should be a plain Error");
+          assert(err instanceof Error);
+          assert.equal(err.message, "retrieval url must not contain credentials");
+          return true;
+        }
+      );
+      assert.equal(hits, 0);
+    } finally {
+      await close(server);
+    }
+  });
+});
+
+test("BOM-prefixed JSON body yields the same output and outputHash as without BOM", async () => {
+  const jsonStr = JSON.stringify({ price: 1.23, name: "item" });
+  const bomBuffer = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(jsonStr, "utf8")]);
+
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+    res.end(bomBuffer);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const target = await resolvePublicTarget(`http://127.0.0.1:${port}/`, { allowPrivate: true });
+    const res = await getPinned(target);
+    assert.equal(res.body, jsonStr);
+
+    const parsed = JSON.parse(res.body);
+    assert.equal(resolvePointer(parsed, "/price"), 1.23);
+    assert.equal(canonicalHash(parsed), canonicalHash(JSON.parse(jsonStr)));
   } finally {
     server.closeAllConnections();
     server.close();
   }
 });
 
-test("when every address fails with ENETUNREACH, error is a RetrievalHostError and pure classifier recognises it", async () => {
-  const err1 = Object.assign(new Error("connect ENETUNREACH 2001:db8::1"), { code: "ENETUNREACH" });
-  const err2 = Object.assign(new Error("connect ENETUNREACH 2001:db8::2"), { code: "ENETUNREACH" });
-  assert.equal(isNoRouteError(err1), true);
-  assert.equal(isNoRouteError(err2), true);
-  assert.equal(isNoRouteError(Object.assign(new Error("connect EADDRNOTAVAIL 2001:db8::1"), { code: "EADDRNOTAVAIL" })), true);
-  assert.equal(isNoRouteError(new Error("connect ECONNREFUSED 127.0.0.1:80")), false);
+test("gzip-encoded body yields the same hash as the plain body", async () => {
+  const jsonStr = JSON.stringify({ price: 45.67, status: "active" });
+  const gzipped = zlib.gzipSync(Buffer.from(jsonStr, "utf8"));
 
-  // Directly verify getPinned behavior with mock/non-routable IPv6 addresses
-  // In an environment where IPv6 cannot be routed, connecting to 2001:db8:: fails with ENETUNREACH or EADDRNOTAVAIL
-  const target = {
-    url: new URL("http://example.com:80/"),
-    addresses: ["2001:db8::1", "2001:db8::2"],
-    address: "2001:db8::1",
-    family: 6 as const,
-  };
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "content-encoding": "gzip",
+    });
+    res.end(gzipped);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
-    await getPinned(target, 1000);
-  } catch (err) {
-    if (isNoRouteError(err)) {
-      assert.ok(err instanceof RetrievalHostError);
+    const { port } = server.address() as AddressInfo;
+    const target = await resolvePublicTarget(`http://127.0.0.1:${port}/`, { allowPrivate: true });
+    const res = await getPinned(target);
+    assert.equal(res.body, jsonStr);
+    assert.equal(canonicalHash(JSON.parse(res.body)), canonicalHash(JSON.parse(jsonStr)));
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("supports x-gzip, deflate and br content-encodings", async () => {
+  const plain = "decompressed content here";
+
+  for (const [encoding, compressed] of [
+    ["x-gzip", zlib.gzipSync(Buffer.from(plain))],
+    ["deflate", zlib.deflateSync(Buffer.from(plain))],
+    ["br", zlib.brotliCompressSync(Buffer.from(plain))],
+  ] as const) {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, {
+        "content-type": "text/plain",
+        "content-encoding": encoding,
+      });
+      res.end(compressed);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const target = await resolvePublicTarget(`http://127.0.0.1:${port}/`, { allowPrivate: true });
+      const res = await getPinned(target);
+      assert.equal(res.body, plain);
+    } finally {
+      server.closeAllConnections();
+      server.close();
     }
   }
 });
 
-test("a redirect or HTTP status from the first address that responds is final, next address not tried", async () => {
-  const server1 = http.createServer((_req, res) => {
-    res.writeHead(302, { location: "/other" });
-    res.end("redirect");
+test("gzip body that decompresses to more than 1,000,000 bytes is rejected without buffering it all", async () => {
+  // 1,050,000 bytes of repetitive characters compresses into ~1 KB
+  const largeData = Buffer.alloc(1_050_000, "a");
+  const compressedBomb = zlib.gzipSync(largeData);
+
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, {
+      "content-type": "text/plain",
+      "content-encoding": "gzip",
+    });
+    res.end(compressedBomb);
   });
-  await new Promise<void>((resolve) => server1.listen(0, "127.0.0.1", resolve));
-  const { port } = server1.address() as AddressInfo;
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
-    const target = {
-      url: new URL(`http://example.com:${port}/`),
-      addresses: ["127.0.0.1", "127.0.0.2"],
-      address: "127.0.0.1",
-      family: 4 as const,
-    };
-    const res = await getPinned(target, 5000);
-    assert.equal(res.status, 302);
-    assert.equal(res.body, "redirect");
+    const { port } = server.address() as AddressInfo;
+    const target = await resolvePublicTarget(`http://127.0.0.1:${port}/`, { allowPrivate: true });
+    await assert.rejects(
+      getPinned(target),
+      (err: Error) => {
+        assert(!(err instanceof RetrievalTransientError), "should be a plain Error");
+        assert.equal(err.message, "retrieval response too large");
+        return true;
+      }
+    );
   } finally {
-    server1.closeAllConnections();
-    server1.close();
+    server.closeAllConnections();
+    server.close();
   }
 });
 
-test("resolvePublicTarget sorts IPv4 addresses before IPv6 addresses in target.addresses", async () => {
-  const raw = "https://8.8.8.8/test";
-  const res = await resolvePublicTarget(raw);
-  assert.ok(Array.isArray(res.addresses));
-  assert.equal(res.addresses[0].address, "8.8.8.8");
-  assert.equal(res.addresses[0].family, 4);
+test("unknown content-encoding gives a plain Error", async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, {
+      "content-type": "text/plain",
+      "content-encoding": "custom-compress",
+    });
+    res.end("some content");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const target = await resolvePublicTarget(`http://127.0.0.1:${port}/`, { allowPrivate: true });
+    await assert.rejects(
+      getPinned(target),
+      (err: Error) => {
+        assert(!(err instanceof RetrievalTransientError), "should be a plain Error");
+        assert.match(err.message, /unsupported content-encoding: custom-compress/);
+        return true;
+      }
+    );
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("a non-2xx status decides on its own, whatever its content-encoding", async () => {
+  const cases: Array<[status: number, encoding: string]> = [
+    [429, "zstd"],
+    [503, "gzip"], // not really gzip: must not become a decompression failure
+    [403, "gzip, br"],
+    [302, "compress"],
+    [204, "gzip"],
+  ];
+  for (const [status, encoding] of cases) {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(status, { "content-encoding": encoding });
+      res.end(status === 204 ? undefined : "busy");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const target = await resolvePublicTarget(`http://127.0.0.1:${port}/`, { allowPrivate: true });
+      const res = await getPinned(target);
+      assert.equal(res.status, status, `${status} with ${encoding}`);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+});
+
+test("a corrupt gzip body on a 200 gives a plain Error", async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-encoding": "gzip" });
+    res.end("definitely not gzip");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const target = await resolvePublicTarget(`http://127.0.0.1:${port}/`, { allowPrivate: true });
+    await assert.rejects(getPinned(target), (err: Error) => {
+      assert(!(err instanceof RetrievalTransientError), "should be a plain Error");
+      assert.match(err.message, /decompression failed/);
+      return true;
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+describe("getPinned with several checked addresses", () => {
+  const target = (port: number, ...addresses: string[]) => ({
+    url: new URL(`http://example.com:${port}/`),
+    address: addresses[0],
+    family: 4 as const,
+    addresses: addresses.map((address) => ({ address, family: (address.includes(":") ? 6 : 4) as 4 | 6 })),
+  });
+
+  async function serve(handler: http.RequestListener, host = "127.0.0.1") {
+    const server = http.createServer(handler);
+    await new Promise<void>((resolve) => server.listen(0, host, resolve));
+    const { port } = server.address() as AddressInfo;
+    return {
+      port,
+      stop: () => {
+        server.closeAllConnections();
+        server.close();
+      },
+    };
+  }
+
+  it("succeeds via the second address when the first refuses the connection", async () => {
+    const server = await serve((_req, res) => res.end("ok from the second address"));
+    try {
+      const res = await getPinned(target(server.port, "127.0.0.2", "127.0.0.1"), 5000);
+      assert.equal(res.status, 200);
+      assert.equal(res.body, "ok from the second address");
+      assert.equal(res.address, "127.0.0.1");
+    } finally {
+      server.stop();
+    }
+  });
+
+  for (const status of [302, 404, 503]) {
+    it(`treats HTTP ${status} from the first address as final`, async () => {
+      let requests = 0;
+      const server = await serve((_req, res) => {
+        requests++;
+        res.writeHead(status, { location: "/other" });
+        res.end();
+      });
+      try {
+        const res = await getPinned(target(server.port, "127.0.0.1", "127.0.0.1"), 5000);
+        assert.equal(res.status, status);
+        assert.equal(requests, 1);
+      } finally {
+        server.stop();
+      }
+    });
+  }
+
+  it("does not move on once an address has accepted the connection", async () => {
+    let requests = 0;
+    const server = await serve((req) => {
+      requests++;
+      req.socket.destroy();
+    });
+    try {
+      await assert.rejects(getPinned(target(server.port, "127.0.0.1", "127.0.0.1"), 5000), RetrievalTransientError);
+      assert.equal(requests, 1);
+    } finally {
+      server.stop();
+    }
+  });
+
+  // A TCP connect to the broadcast address fails at once with ENETUNREACH on any
+  // host, the same way an IPv6 address does on a host with no IPv6 route.
+  it("rejects with RetrievalHostError when no address can be routed to", async () => {
+    await assert.rejects(getPinned(target(80, "255.255.255.255", "255.255.255.255"), 5000), (err: Error) => {
+      assert(err instanceof RetrievalHostError, `expected RetrievalHostError, got ${err.constructor.name}: ${err.message}`);
+      assert(!(err instanceof RetrievalTransientError));
+      assert.match(err.message, /ENETUNREACH/);
+      return true;
+    });
+  });
+
+  it("stays transient when only some addresses are unroutable", async () => {
+    // 127.0.0.2 refuses, so the host could route to one of them.
+    const server = await serve((_req, res) => res.end("ok"));
+    try {
+      await assert.rejects(
+        getPinned(target(server.port, "255.255.255.255", "127.0.0.2"), 5000),
+        (err: Error) => err instanceof RetrievalTransientError && /ECONNREFUSED/.test(err.message)
+      );
+    } finally {
+      server.stop();
+    }
+  });
+
+  it("classifies only missing-route codes as no-route errors", () => {
+    for (const code of ["ENETUNREACH", "EADDRNOTAVAIL"]) assert.equal(isNoRouteError({ code }), true);
+    for (const code of ["ECONNREFUSED", "EHOSTUNREACH", "ETIMEDOUT", undefined]) {
+      assert.equal(isNoRouteError({ code }), false);
+    }
+  });
+
+  it("keeps every checked address, the first one repeated as target.address", async () => {
+    const resolved = await resolvePublicTarget("http://localhost:1/", { allowPrivate: true });
+    assert.ok(resolved.addresses.length >= 1);
+    assert.deepEqual(resolved.addresses[0], { address: resolved.address, family: resolved.family });
+    const families = resolved.addresses.map((a) => a.family);
+    assert.deepEqual(families, [...families].sort((a, b) => a - b), "IPv4 comes before IPv6");
+  });
 });

@@ -1,9 +1,10 @@
 import { scValToNative } from "@stellar/stellar-sdk";
 import { sql } from "kysely";
+import type { TaskType } from "@verity/db";
 import { db } from "../db.js";
 import { server } from "../chain/rpc.js";
 import { env } from "../config/env.js";
-import { fromChainVerdict, fromChainResolution, fromChainResolutionMethod } from "../chain/mappers.js";
+import { fromChainVerdict, fromChainResolution, fromChainResolutionMethod, challengeResolutionMethod } from "../chain/mappers.js";
 import {
   assignReplayJobs,
   escalateAgentPendingSubmissions,
@@ -11,9 +12,18 @@ import {
 } from "../modules/reexecutors/assignment.js";
 import { escrowGateAsKeeper } from "../chain/clients.js";
 import { consensusOutcome, finalizeOnChain, minChallengerBond, readSubmission } from "../chain/actions.js";
-import { dispatchWebhook } from "../modules/webhooks/dispatcher.js";
+import { recordOpenedChallenge } from "../modules/submissions/challenge.js";
 import { recordTerminalVerdict } from "../modules/submissions/verdict.js";
 import { isTransientError } from "./transient.js";
+
+/** The chain calls the indexer makes, gathered so the database-backed tests
+ * can run the handlers without an RPC. */
+export const indexerChain = {
+  readSubmission: (chainSubmissionId: string) => readSubmission(chainSubmissionId),
+  reexecutorInfo: async (reexecutor: string) =>
+    (await escrowGateAsKeeper.reexecutor_info({ reexecutor })).result,
+  finalizeOnChain: (chainSubmissionId: string) => finalizeOnChain(chainSubmissionId),
+};
 
 const CONTRACT_ID = env.ESCROW_GATE_CONTRACT_ID;
 
@@ -57,10 +67,109 @@ function ledgerOfPagingToken(token: string): number {
   return Number(BigInt(token.split("-")[0]) >> 32n);
 }
 
+const ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
+
+/** Parses the RPC's ISO-8601 `ledgerClosedAt` string into a Date, falling
+ * back to wall-clock time with a warning if the field is missing or malformed. */
+export function parseLedgerClosedAt(
+  ledgerClosedAt: unknown,
+  context?: { id?: string; ledger?: number },
+  now: () => Date = () => new Date(),
+  warn: (message: string) => void = console.warn
+): Date {
+  if (typeof ledgerClosedAt === "string") {
+    const trimmed = ledgerClosedAt.trim();
+    if (ISO_TIMESTAMP_RE.test(trimmed)) {
+      const parsed = new Date(trimmed);
+      if (!Number.isNaN(parsed.getTime())) return parsed;
+    }
+  }
+  const where = context?.id ? `event ${context.id} (ledger ${context.ledger ?? "?"})` : "event";
+  warn(
+    `[indexer] invalid ledgerClosedAt (${String(ledgerClosedAt)}) on ${where}, falling back to current time`
+  );
+  return now();
+}
+
+export function buildReplayAttestedPatch(params: {
+  outputHash: Buffer;
+  matched: boolean;
+  txHash: string;
+  closedAt: Date;
+}) {
+  return {
+    status: "confirmed_onchain" as const,
+    replay_output_hash: params.outputHash.toString("hex"),
+    match: params.matched,
+    tx_hash: params.txHash,
+    executed_at: params.closedAt,
+  };
+}
+
+export function buildSpotCheckEvidence(params: {
+  replayOutputHash: string;
+  txHash: string;
+  ledger: number;
+  closedAt: Date;
+}) {
+  return {
+    replay_output_hash: params.replayOutputHash,
+    tx_hash: params.txHash,
+    ledger: params.ledger,
+    ledger_closed_at: params.closedAt.toISOString(),
+  };
+}
+
+export function buildChallengeOpenedRow(params: {
+  submissionId: string;
+  challenger: string;
+  bond: bigint;
+  txHash: string;
+  closedAt: Date;
+}) {
+  return {
+    submission_id: params.submissionId,
+    challenger_account: params.challenger,
+    challenger_bond: params.bond.toString(),
+    chain_tx_hash: params.txHash,
+    opened_at: params.closedAt,
+  };
+}
+
+export function buildChallengeResolvedPatch(params: {
+  resolution: unknown;
+  method: unknown;
+  closedAt: Date;
+}) {
+  return {
+    resolution: fromChainResolution(params.resolution),
+    resolution_method: challengeResolutionMethod(params.method),
+    resolved_at: params.closedAt,
+  };
+}
+
+/** What `challenge_expired` writes. finalize() publishes it when a challenge
+ * lapsed with no resolution, so there is no method, and the event carries
+ * nothing to read but the submission it is about. */
+export function buildChallengeExpiredPatch(params: { closedAt: Date }) {
+  return {
+    resolution: "expired" as const,
+    resolution_method: null,
+    resolved_at: params.closedAt,
+  };
+}
+
 /** Idempotent by construction: every handler upserts on a unique key derived
  * from on-chain identity (chain_submission_id, (submission,reexecutor) pair,
  * etc.), so replaying the same event twice (e.g. after a restart) is safe. */
-async function handleEvent(topic: unknown[], value: unknown, ledger: number, txHash: string) {
+export async function handleEvent(
+  topic: unknown[],
+  value: unknown,
+  ledger: number,
+  txHash: string,
+  closedAt: Date
+) {
   const kind = topic[0] as string;
 
   switch (kind) {
@@ -86,27 +195,7 @@ async function handleEvent(topic: unknown[], value: unknown, ledger: number, txH
           .executeTakeFirst();
       }
       if (row) {
-        const sub = await readSubmission(chainSubmissionId);
-        await db
-          .updateTable("submission")
-          .set({
-            chain_submission_id: chainSubmissionId,
-            chain_tx_hash: txHash,
-            escrow_value: v.escrow_value.toString(),
-            min_challenger_bond: sub ? minChallengerBond(sub).toString() : row.min_challenger_bond,
-            challenge_window_s: sub ? Number(sub.challenge_window_s) : row.challenge_window_s,
-            // The challenge window runs on ledger time, not on when our row
-            // was first drafted — align so the countdown and sweep are exact.
-            submitted_at: sub ? new Date(Number(sub.submitted_at) * 1000) : undefined,
-            updated_at: new Date(),
-          })
-          .where("id", "=", row.id)
-          .execute();
-        await assignReplayJobs({
-          submissionId: row.id,
-          chainSubmissionId,
-          taskType: row.task_type,
-        });
+        await adoptSubmission(row, chainSubmissionId, txHash, v.escrow_value);
       }
       break;
     }
@@ -183,7 +272,7 @@ async function handleEvent(topic: unknown[], value: unknown, ledger: number, txH
         // consensus; mirror the account from the contract and record it,
         // or settlement never releases that account's stake lock. An RPC
         // failure here propagates so the event is retried, not consumed.
-        const info = (await escrowGateAsKeeper.reexecutor_info({ reexecutor: v.reexecutor })).result;
+        const info = await indexerChain.reexecutorInfo(v.reexecutor);
         if (!info) {
           console.warn(
             `[indexer] replay_attested by ${v.reexecutor} (tx ${txHash}) ignored: the contract knows no such re-executor`
@@ -216,13 +305,12 @@ async function handleEvent(topic: unknown[], value: unknown, ledger: number, txH
           .where("submission_id", "=", sub.id)
           .where("reexecutor_id", "=", rex.id)
           .executeTakeFirst();
-        const patch = {
-          status: "confirmed_onchain" as const,
-          replay_output_hash: v.output_hash.toString("hex"),
-          match: v.matched,
-          tx_hash: txHash,
-          executed_at: new Date(),
-        };
+        const patch = buildReplayAttestedPatch({
+          outputHash: v.output_hash,
+          matched: v.matched,
+          txHash,
+          closedAt,
+        });
         if (existing) {
           await db.updateTable("replay").set(patch).where("id", "=", existing.id).execute();
         } else {
@@ -238,7 +326,14 @@ async function handleEvent(topic: unknown[], value: unknown, ledger: number, txH
           .updateTable("spot_check")
           .set({
             result: v.matched ? "match" : "mismatch",
-            evidence: JSON.stringify({ replay_output_hash: patch.replay_output_hash, tx_hash: txHash, ledger }),
+            evidence: JSON.stringify(
+              buildSpotCheckEvidence({
+                replayOutputHash: patch.replay_output_hash,
+                txHash,
+                ledger,
+                closedAt,
+              })
+            ),
           })
           .where("submission_id", "=", sub.id)
           .where("reexecutor_id", "=", rex.id)
@@ -268,33 +363,21 @@ async function handleEvent(topic: unknown[], value: unknown, ledger: number, txH
         .where("chain_submission_id", "=", chainSubmissionId)
         .executeTakeFirst();
       if (sub) {
-        await db
-          .insertInto("challenge")
-          .values({
-            submission_id: sub.id,
-            challenger_account: v.challenger,
-            challenger_bond: v.bond.toString(),
-            chain_tx_hash: txHash,
-          })
-          .onConflict((oc) => oc.doNothing())
-          .returningAll()
-          .executeTakeFirst()
-          .then(async (inserted) => {
-            if (!inserted) return;
-            await dispatchWebhook(sub.marketplace_id, "submission.disputed", {
-              submission_id: sub.id,
-              status: "disputed",
-              tx_hash: txHash,
-            }).catch((err) => console.error("[indexer] webhook dispatch failed:", err));
-          });
-        await db
-          .updateTable("submission")
-          .set({ status: "disputed", updated_at: new Date() })
-          .where("id", "=", sub.id)
-          .where("status", "=", "pending")
-          .execute();
+        await recordOpenedChallenge({
+          challenge: buildChallengeOpenedRow({
+            submissionId: sub.id,
+            challenger: v.challenger,
+            bond: v.bond,
+            txHash,
+            closedAt,
+          }),
+          marketplaceId: sub.marketplace_id,
+          markDisputed: true,
+        });
         // A challenge is only ever resolved by bonded re-execution consensus,
-        // so make sure a full quorum is actually working on it.
+        // so make sure a full quorum is actually working on it. Run on every
+        // delivery of the event, not only the one that inserted the row:
+        // escalation is idempotent, and a retry must redo one that failed.
         await escalateToFullReplay(sub.id);
       }
       break;
@@ -311,13 +394,37 @@ async function handleEvent(topic: unknown[], value: unknown, ledger: number, txH
       if (sub) {
         await db
           .updateTable("challenge")
-          .set({
-            resolution: fromChainResolution(v.resolution),
-            resolution_method: challengeResolutionMethod(v.method),
-            resolved_at: new Date(),
-          })
+          .set(
+            buildChallengeResolvedPatch({
+              resolution: v.resolution,
+              method: v.method,
+              closedAt,
+            })
+          )
           .where("submission_id", "=", sub.id)
           .where("resolved_at", "is", null)
+          .execute();
+      }
+      break;
+    }
+
+    // Published by finalize() when a challenge lapsed with no resolution.
+    case "challenge_expired": {
+      const chainSubmissionId = String(topic[1]);
+      const sub = await db
+        .selectFrom("submission")
+        .select(["id"])
+        .where("chain_submission_id", "=", chainSubmissionId)
+        .executeTakeFirst();
+      if (sub) {
+        // Matched on the missing outcome, not on resolved_at: the keeper's
+        // recordTerminalVerdict can close the row before this event is
+        // indexed, and it writes the same outcome.
+        await db
+          .updateTable("challenge")
+          .set(buildChallengeExpiredPatch({ closedAt }))
+          .where("submission_id", "=", sub.id)
+          .where("resolution", "is", null)
           .execute();
       }
       break;
@@ -331,7 +438,11 @@ async function handleEvent(topic: unknown[], value: unknown, ledger: number, txH
         .select(["id"])
         .where("chain_submission_id", "=", chainSubmissionId)
         .executeTakeFirst();
-      if (sub) await recordTerminalVerdict(sub.id, fromChainVerdict(v.verdict), txHash);
+      if (sub) {
+        await recordTerminalVerdict(sub.id, fromChainVerdict(v.verdict), txHash, closedAt, {
+          readSubmission: indexerChain.readSubmission,
+        });
+      }
       break;
     }
 
@@ -352,7 +463,7 @@ async function handleEvent(topic: unknown[], value: unknown, ledger: number, txH
         // Read the stake before writing anything. No database connection is
         // held open across a network call, and if this throws nothing has been
         // written yet, so the retry of this event starts from scratch.
-        const info = await escrowGateAsKeeper.reexecutor_info({ reexecutor: v.reexecutor });
+        const info = await indexerChain.reexecutorInfo(v.reexecutor);
 
         // All or nothing: a failure after the insert must roll the insert back,
         // or the retry would find the row, skip the update, and slashed_count
@@ -388,8 +499,8 @@ async function handleEvent(topic: unknown[], value: unknown, ledger: number, txH
               slashed_count: sql<number>`slashed_count + 1`,
               // Without a fresh read, leave the stored stake alone rather than
               // rewriting it from the stale row.
-              ...(info.result
-                ? { stake_amount: info.result.stake_amount.toString(), active: info.result.active }
+              ...(info
+                ? { stake_amount: info.stake_amount.toString(), active: info.active }
                 : {}),
             })
             .where("id", "=", rex.id)
@@ -401,11 +512,51 @@ async function handleEvent(topic: unknown[], value: unknown, ledger: number, txH
   }
 }
 
-/** A challenge row only ever records a resolution the contract accepted;
- * anything else (None, or a method this deployment cannot use) stays null. */
-function challengeResolutionMethod(v: unknown): "reexecution_consensus" | "zk_proof" | null {
-  const method = fromChainResolutionMethod(v);
-  return method === "reexecution_consensus" || method === "zk_proof" ? method : null;
+
+export interface AdoptableSubmission {
+  id: string;
+  task_type: TaskType;
+  escrow_value: string | null;
+  min_challenger_bond: string | null;
+  challenge_window_s: number;
+}
+
+/** Attaches an on-chain submission id to its off-chain draft row, syncs the
+ * chain-authoritative timing and bond fields from the contract, and kicks off
+ * replay assignment. Idempotent: safe if invoked by both the indexer's
+ * submission_created handler and the scheduler's relayed-draft recovery. */
+export async function adoptSubmission(
+  row: AdoptableSubmission,
+  chainSubmissionId: string,
+  txHash: string,
+  escrowValue?: bigint
+): Promise<void> {
+  const sub = await indexerChain.readSubmission(chainSubmissionId);
+  await db
+    .updateTable("submission")
+    .set({
+      chain_submission_id: chainSubmissionId,
+      chain_tx_hash: txHash,
+      escrow_value:
+        escrowValue !== undefined
+          ? escrowValue.toString()
+          : sub
+            ? sub.escrow_value.toString()
+            : row.escrow_value,
+      min_challenger_bond: sub ? minChallengerBond(sub).toString() : row.min_challenger_bond,
+      challenge_window_s: sub ? Number(sub.challenge_window_s) : row.challenge_window_s,
+      // The challenge window runs on ledger time, not on when our row
+      // was first drafted — align so the countdown and sweep are exact.
+      submitted_at: sub ? new Date(Number(sub.submitted_at) * 1000) : undefined,
+      updated_at: new Date(),
+    })
+    .where("id", "=", row.id)
+    .execute();
+  await assignReplayJobs({
+    submissionId: row.id,
+    chainSubmissionId,
+    taskType: row.task_type,
+  });
 }
 
 /** Mirrors invariant 1 off-chain: as soon as a fresh replay tally implies a
@@ -419,11 +570,13 @@ export async function maybeEarlyFinalize(submissionRowId: string, chainSubmissio
     .where("id", "=", submissionRowId)
     .executeTakeFirst();
   if (!sub || sub.status !== "pending") return;
-  const record = await readSubmission(chainSubmissionId);
+  const record = await indexerChain.readSubmission(chainSubmissionId);
   if (!record || record.finalized || !consensusOutcome(record)) return;
 
-  const { status, txHash } = await finalizeOnChain(chainSubmissionId);
-  await recordTerminalVerdict(submissionRowId, status, txHash);
+  const { status, txHash } = await indexerChain.finalizeOnChain(chainSubmissionId);
+  await recordTerminalVerdict(submissionRowId, status, txHash, undefined, {
+    readSubmission: indexerChain.readSubmission,
+  });
 }
 
 /** Consecutive deterministic failures on the same event, so one permanently
@@ -465,7 +618,8 @@ export async function pollOnce(): Promise<number> {
     try {
       topic = ev.topic.map((t) => scValToNative(t));
       const value = scValToNative(ev.value);
-      await handleEvent(topic, value, ev.ledger, ev.txHash);
+      const closedAt = parseLedgerClosedAt(ev.ledgerClosedAt, { id: ev.id, ledger: ev.ledger });
+      await handleEvent(topic, value, ev.ledger, ev.txHash, closedAt);
       stuckEvent = null;
     } catch (err) {
       if (isTransientError(err)) throw err;
