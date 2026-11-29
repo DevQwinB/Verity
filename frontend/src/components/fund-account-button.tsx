@@ -7,10 +7,6 @@ import { fundTestnetAccount } from "../lib/client-api";
 import { isTestnetPassphrase, NETWORK_PASSPHRASE } from "../lib/config";
 import type { BondAsset } from "../lib/types";
 
-/** Asks the testnet faucet for test XLM for the connected account. Bonds and
- * stakes need a balance, and a new Freighter account starts with none. */
-export function FundAccountButton() {
-  const { status, account, connecting, login } = useWallet();
 /** Asks the testnet faucet for test XLM for the connected account. On a
  * non-native bond deployment, Friendbot only covers XLM transaction fees;
  * bonds and stakes require a trustline and balance in the bond asset.
@@ -22,7 +18,7 @@ export function FundAccountButton({
   bondAsset?: Pick<BondAsset, "symbol">;
   networkPassphrase?: string;
 } = {}) {
-  const { account, connecting, login } = useWallet();
+  const { account, restoring, connecting, login } = useWallet();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const symbol = bondAsset?.symbol ?? "XLM";
@@ -45,9 +41,9 @@ export function FundAccountButton({
     }
   }
 
-  if (status === "restoring") {
+  if (restoring) {
     return (
-      <Button variant="secondary" disabled>
+      <Button variant="secondary" disabled aria-busy="true">
         Checking session...
       </Button>
     );

@@ -42,8 +42,7 @@ export function OpenChallengeButton({
   bondAsset?: BondAsset | "native";
 }) {
   const router = useRouter();
-  const { status, account, connecting, networkOk, problem, login, reportWrongNetwork } = useWallet();
-  const { account, connecting, networkOk, problem, login, reportWrongNetwork } = useWallet();
+  const { account, restoring, connecting, networkOk, problem, login, reportWrongNetwork } = useWallet();
   const asset = resolveBondAsset(bondAsset);
   // Keep null until the visitor edits the field so a later refresh filling in
   // minBondStroops populates the default without overwriting user input.
@@ -184,9 +183,9 @@ export function OpenChallengeButton({
     );
   }
 
-  if (status === "restoring") {
+  if (restoring) {
     return (
-      <Button variant="secondary" disabled>
+      <Button variant="secondary" disabled aria-busy="true">
         Checking session...
       </Button>
     );

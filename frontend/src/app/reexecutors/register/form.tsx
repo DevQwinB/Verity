@@ -23,8 +23,7 @@ type Status = "idle" | "checking" | "building" | "signing" | "relaying" | "done"
 /** `config` is the contract's live rule set: the stake floor, the slash
  * rate, and whether voting needs the admin's approval. */
 export function RegisterReexecutorForm({ config }: { config: GateConfig }) {
-  const { status: sessionStatus, account, connecting, networkOk, problem, login, reportWrongNetwork } = useWallet();
-  const { account, connecting, networkOk, problem, login, reportWrongNetwork } = useWallet();
+  const { account, restoring, connecting, networkOk, problem, login, reportWrongNetwork } = useWallet();
   const asset = resolveBondAsset(config.bond_asset);
   // Twice the floor by default: a single slash then leaves the account active.
   const [stakeInput, setStakeInput] = useState(
@@ -231,22 +230,11 @@ pnpm --filter @verity/reexecutor-agent start`;
                 </div>
               )}
 
-              {sessionStatus === "restoring" ? (
-                <Button variant="secondary" disabled>
+              {restoring ? (
+                <Button disabled aria-busy="true">
                   Checking session...
                 </Button>
               ) : account ? (
-                <Button onClick={handleRegister} disabled={(status !== "idle" && status !== "error") || !networkOk}>
-                  {status === "checking"
-                    ? "Checking Freighter..."
-                    : status === "building"
-                      ? "Building transaction..."
-                      : status === "signing"
-                        ? "Awaiting signature in Freighter..."
-                        : status === "relaying"
-                          ? "Submitting to testnet..."
-                          : "Stake and register"}
-              {account ? (
                 <Button onClick={handleRegister} disabled={busy || !networkOk} aria-busy={busy}>
                   {stepLabel}
                 </Button>

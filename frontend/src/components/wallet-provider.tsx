@@ -16,9 +16,9 @@ import {
   getSession,
   logout as apiLogout,
   SESSION_EXPIRED_EVENT,
-  type SessionInfo,
 } from "../lib/client-api";
 import { NETWORK_PASSPHRASE } from "../lib/config";
+import type { SessionClaims } from "../lib/session-claims";
 
 export interface WalletProblem {
   message: string;
@@ -26,15 +26,11 @@ export interface WalletProblem {
   code: WalletErrorCode | null;
 }
 
-/** "restoring" covers the wait for /api/session, so nobody is shown as signed
- * out (and offered "Connect wallet") while the session is still being
- * checked. It is the initial state on the server too, so the first client
- * render matches the server-rendered HTML. */
-export type SessionStatus = "restoring" | "signed-in" | "signed-out";
-
 interface WalletState {
-  status: SessionStatus;
   account: string | null;
+  /** True until /api/session has answered: nobody is known to be signed out
+   * yet, so account controls must not offer "Connect wallet". */
+  restoring: boolean;
   connecting: boolean;
   networkOk: boolean;
   networkPassphrase: string;
@@ -50,62 +46,76 @@ const SESSION_EXPIRED_PROBLEM: WalletProblem = {
   code: null,
 };
 
+/** setTimeout fires at once for anything longer than this. */
+const MAX_TIMER_MS = 2_147_483_647;
+
 const WalletContext = createContext<WalletState | null>(null);
 
 export function WalletProvider({ children }: { children: React.ReactNode }) {
-  const [status, setStatus] = useState<SessionStatus>("restoring");
   const [account, setAccount] = useState<string | null>(null);
-  // The session's exp from the cookie, unverified, used only to schedule the
-  // sign-out; null when the token carries no exp.
+  // Starts true on the server as well, so the first client render matches it.
+  const [restoring, setRestoring] = useState(true);
+  // When the current session ends, on this machine's clock; null if it carries
+  // no expiry.
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [networkOk, setNetworkOk] = useState(true);
   const [networkPassphrase, setNetworkPassphrase] = useState(NETWORK_PASSPHRASE);
   const [problem, setProblem] = useState<WalletProblem | null>(null);
 
+  // Counts changes of session. A check that was already in flight when the
+  // session changed (signed out, say) is stale and must not undo the change.
+  const generation = useRef(0);
+  const accountRef = useRef<string | null>(null);
+
+  const startSession = useCallback((nextAccount: string, expiresInMs: number | null) => {
+    generation.current += 1;
+    accountRef.current = nextAccount;
+    setAccount(nextAccount);
+    setExpiresAt(expiresInMs === null ? null : Date.now() + expiresInMs);
+    setRestoring(false);
+    setProblem((current) => (current === SESSION_EXPIRED_PROBLEM ? null : current));
+  }, []);
+
+  /** Drops the session here. Pass a problem to explain why. */
+  const endSession = useCallback((nextProblem: WalletProblem | null) => {
+    generation.current += 1;
+    accountRef.current = null;
+    setAccount(null);
+    setExpiresAt(null);
+    setRestoring(false);
+    setNetworkOk(true);
+    if (nextProblem) setProblem(nextProblem);
+  }, []);
+
+  /** Asks the server who is signed in, and applies the answer unless the
+   * session has changed here in the meantime. */
+  const checkSession = useCallback(async () => {
+    const asked = generation.current;
+    let session: SessionClaims | null = null;
+    try {
+      session = await getSession();
+    } catch {
+      // A failed check says nothing about a session already known.
+    }
+    if (asked !== generation.current) return;
+    if (session?.account) {
+      startSession(session.account, session.expires_in_ms);
+    } else if (accountRef.current === null) {
+      setRestoring(false);
+    } else if (session) {
+      endSession(SESSION_EXPIRED_PROBLEM);
+    }
+  }, [startSession, endSession]);
+
   useEffect(() => {
+    void checkSession();
     getConfig()
       .then((cfg) => {
         if (cfg.network_passphrase) setNetworkPassphrase(cfg.network_passphrase);
       })
       .catch(() => {});
-  }, []);
-
-  const applySession = useCallback((session: SessionInfo) => {
-    setAccount(session.account);
-    setExpiresAt(session.account ? session.expires_at : null);
-    setStatus(session.account ? "signed-in" : "signed-out");
-  }, []);
-
-  /** Drop the session locally. Pass a problem to explain it to the user. */
-  const endSession = useCallback((nextProblem: WalletProblem | null) => {
-    setAccount(null);
-    setNetworkOk(true);
-    setExpiresAt(null);
-    setStatus("signed-out");
-    if (nextProblem) setProblem(nextProblem);
-  }, []);
-
-  // The visibility check runs outside React and has to tell "was signed in and
-  // now is not" from "was never signed in", so keep the last status to hand.
-  const statusRef = useRef<SessionStatus>("restoring");
-  useEffect(() => {
-    statusRef.current = status;
-  }, [status]);
-
-  useEffect(() => {
-    let cancelled = false;
-    getSession()
-      .then((session) => {
-        if (!cancelled) applySession(session);
-      })
-      .catch(() => {
-        if (!cancelled) applySession({ account: null, expires_at: null });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [applySession]);
+  }, [checkSession]);
 
   // The session lives an hour. When the server stops recognising it, show
   // that here rather than leaving a connected-looking account that cannot act.
@@ -115,36 +125,24 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
   }, [endSession]);
 
-  // Expire on time rather than on the next failed action: the cookie's exp is
-  // in hand, so sign out when it passes instead of waiting for a 401.
+  // Sign out when the session's time is up, not on the next action that fails.
   useEffect(() => {
-    if (status !== "signed-in" || expiresAt === null) return;
-    const id = setTimeout(
-      () => endSession(SESSION_EXPIRED_PROBLEM),
-      Math.max(0, expiresAt - Date.now())
-    );
+    if (!account || expiresAt === null) return;
+    const delay = Math.min(Math.max(0, expiresAt - Date.now()), MAX_TIMER_MS);
+    const id = setTimeout(() => window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT)), delay);
     return () => clearTimeout(id);
-  }, [status, expiresAt, endSession]);
+  }, [account, expiresAt]);
 
-  // Background tabs throttle timers, so the expiry above can fire late (or not
-  // at all until the tab is focused). Re-check the session whenever the tab
-  // comes back to the foreground.
+  // Timers drift in background tabs, and the session may have changed in
+  // another tab, so ask again when this one comes back to the foreground.
   useEffect(() => {
+    if (restoring) return;
     const onVisibilityChange = () => {
-      if (document.visibilityState !== "visible") return;
-      getSession()
-        .then((session) => {
-          if (session.account) applySession(session);
-          else if (statusRef.current === "signed-in") endSession(SESSION_EXPIRED_PROBLEM);
-          else applySession(session);
-        })
-        .catch(() => {
-          // A failed check says nothing about the session, so keep what we have.
-        });
+      if (document.visibilityState === "visible") void checkSession();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
-  }, [applySession, endSession]);
+  }, [restoring, checkSession]);
 
   // The session is for one account on one network. If Freighter switches
   // accounts, sign out; if it switches networks, keep the session and block
@@ -194,18 +192,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         address,
       });
       const { account: authedAccount } = await exchangeChallenge(signed);
-      setNetworkOk(true);
-      // /api/auth answers with the account only; /api/session also carries the
-      // cookie's exp, which the expiry timer needs now rather than after the
-      // next reload.
+      // /api/auth answers with the account only; the expiry comes from the
+      // session route.
       const session = await getSession().catch(() => null);
-      if (session?.account) {
-        applySession(session);
-      } else {
-        setAccount(authedAccount);
-        setExpiresAt(null);
-        setStatus("signed-in");
-      }
+      setNetworkOk(true);
+      startSession(authedAccount, session?.expires_in_ms ?? null);
     } catch (err) {
       setProblem({
         message: err instanceof Error ? err.message : "Wallet connection failed.",
@@ -214,7 +205,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setConnecting(false);
     }
-  }, [applySession, networkPassphrase]);
+  }, [networkPassphrase, startSession]);
 
   const logout = useCallback(async () => {
     setProblem(null);
@@ -245,8 +236,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   return (
     <WalletContext.Provider
       value={{
-        status,
         account,
+        restoring,
         connecting,
         networkOk,
         networkPassphrase,

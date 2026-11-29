@@ -69,7 +69,7 @@ All client-initiated mutations and authenticated actions flow through route hand
 | `/api/auth/challenge` | `GET` | `GET /auth?account=<address>` | Fetches a SEP-10 challenge transaction from the backend for the specified Stellar account. |
 | `/api/auth` | `POST` | `POST /auth` | Submits the Freighter-signed challenge transaction to the backend and sets the `verity_jwt` `httpOnly` session cookie upon success. |
 | `/api/auth/logout` | `POST` | *(none)* | Clears the `verity_jwt` session cookie on the client response without calling the backend. |
-| `/api/session` | `GET` | *(none)* | Decodes the `sub` claim from the `verity_jwt` cookie and returns `{ account }` (or `{ account: null }` if unauthenticated/expired). |
+| `/api/session` | `GET` | *(none)* | Decodes the `sub` and `exp` claims from the `verity_jwt` cookie, unverified, and returns `{ account, expires_at, expires_in_ms }` (all `null` if unauthenticated or expired). The dashboard signs the user out when that time is up. |
 | `/api/friendbot` | `POST` | `https://friendbot.stellar.org` | Faucet request for testnet funding. Only permits funding the currently signed-in account (returns 401 if unauthenticated). |
 | `/api/artifacts` | `POST` | `POST /v1/artifacts` | Forwards artifact creation payload to backend via `proxyToBackend`. |
 | `/api/submissions` | `POST` | `POST /v1/submissions` | Forwards new task submission to backend via `proxyToBackend`. |

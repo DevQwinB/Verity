@@ -2,7 +2,7 @@ import type { SubmissionResolutionMethod, SubmissionStatus } from "@verity/db";
 import { db } from "../../db.js";
 import { readSubmission } from "../../chain/actions.js";
 import { fromChainResolutionMethod } from "../../chain/mappers.js";
-import { dispatchWebhook } from "../webhooks/dispatcher.js";
+import { attemptDelivery, enqueueWebhook, sendEnqueued } from "../webhooks/dispatcher.js";
 
 const TERMINAL = ["verified", "slashed", "expired_unverified"] as const satisfies readonly SubmissionStatus[];
 type TerminalStatus = (typeof TERMINAL)[number];
@@ -10,7 +10,8 @@ type TerminalStatus = (typeof TERMINAL)[number];
 export interface VerdictDeps {
   db?: typeof db;
   readSubmission?: typeof readSubmission;
-  dispatchWebhook?: typeof dispatchWebhook;
+  enqueueWebhook?: typeof enqueueWebhook;
+  attemptDelivery?: typeof attemptDelivery;
 }
 
 export interface VerdictWebhookPayload {
@@ -48,13 +49,17 @@ export function buildVerdictWebhookPayload(
  * and safe to call repeatedly: the webhook fires only on the call that
  * actually moves the row into its terminal status.
  *
+ * The transition and its webhook_delivery rows commit in one transaction, so
+ * neither exists without the other; sending happens after the commit. The
+ * chain read stays outside it: no connection is held across an RPC call.
+ *
  * How the verdict was reached is read back from the contract, never assumed —
  * a window that elapsed without consensus must not be recorded as consensus.
  * The resolution_method is read before transitioning so that the terminal
  * status and resolution_method are written in the same atomic update, and
- * the webhook payload includes resolution_method. If the chain read fails,
- * it throws before transitioning so the caller's retry path handles it (and
- * the webhook still fires on that retry). */
+ * the webhook payload includes resolution_method. If the chain read or the
+ * transaction fails, nothing has changed and the caller's retry path redoes
+ * both (and the webhook still fires on that retry). */
 export async function recordTerminalVerdict(
   submissionRowId: string,
   status: string,
@@ -66,7 +71,7 @@ export async function recordTerminalVerdict(
   const terminal = status as TerminalStatus;
   const database = deps.db ?? db;
   const readOnChain = deps.readSubmission ?? readSubmission;
-  const dispatch = deps.dispatchWebhook ?? dispatchWebhook;
+  const enqueue = deps.enqueueWebhook ?? enqueueWebhook;
 
   const sub = await database.selectFrom("submission").selectAll().where("id", "=", submissionRowId).executeTakeFirst();
   if (!sub) return;
@@ -81,18 +86,33 @@ export async function recordTerminalVerdict(
 
   const finalizeTxHash = sub.finalize_tx_hash ?? txHash ?? null;
 
-  const transitioned = await database
-    .updateTable("submission")
-    .set({
-      status: terminal,
-      resolution_method: resolutionMethod,
-      finalize_tx_hash: finalizeTxHash,
-      updated_at: new Date(),
-    })
-    .where("id", "=", submissionRowId)
-    .where("status", "!=", terminal)
-    .returningAll()
-    .executeTakeFirst();
+  // Concurrent callers serialise on the row lock: the second one re-checks
+  // `status != terminal` after the first commits, matches nothing and enqueues
+  // nothing.
+  const { transitioned, enqueued } = await database.transaction().execute(async (trx) => {
+    const transitioned = await trx
+      .updateTable("submission")
+      .set({
+        status: terminal,
+        resolution_method: resolutionMethod,
+        finalize_tx_hash: finalizeTxHash,
+        updated_at: new Date(),
+      })
+      .where("id", "=", submissionRowId)
+      .where("status", "!=", terminal)
+      .returningAll()
+      .executeTakeFirst();
+    const enqueued = transitioned
+      ? await enqueue(
+          trx,
+          transitioned.marketplace_id,
+          `submission.${terminal}`,
+          buildVerdictWebhookPayload(transitioned, terminal, txHash)
+        )
+      : [];
+    return { transitioned, enqueued };
+  });
+  sendEnqueued(enqueued, deps.attemptDelivery);
 
   // Filled in whenever they are still missing, so a call that knows the
   // finalize transaction can complete a row first written by one that did not.
@@ -107,18 +127,14 @@ export async function recordTerminalVerdict(
       .execute();
   }
 
-  if (transitioned) {
-    const payload = buildVerdictWebhookPayload(transitioned, terminal, txHash);
-    await dispatch(transitioned.marketplace_id, `submission.${terminal}`, payload).catch((err) =>
-      console.error("[verdict] webhook dispatch failed:", err)
-    );
-  }
-
   if (terminal === "expired_unverified") {
-    // A challenge that lapsed without a resolution is closed out off-chain too.
+    // A challenge that lapsed without a resolution is closed out off-chain
+    // too, as expired: a challenged submission only ends this way when its
+    // challenge expired. The keeper gets here before the indexer has seen
+    // ChallengeExpired, and both write the same outcome.
     await database
       .updateTable("challenge")
-      .set({ resolved_at: closedAt ?? new Date() })
+      .set({ resolved_at: closedAt ?? new Date(), resolution: "expired" })
       .where("submission_id", "=", sub.id)
       .where("resolved_at", "is", null)
       .execute();

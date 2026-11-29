@@ -1,5 +1,6 @@
 import { describeContractError } from "./format";
 import type { GateConfig } from "./types";
+import type { SessionClaims } from "./session-claims";
 
 /** Fired when the server no longer recognises the session, so the wallet
  * provider can show the account as disconnected instead of letting every
@@ -73,16 +74,9 @@ export async function logout() {
   if (!res.ok) throw new Error(`Sign-out failed: ${res.status}`);
 }
 
-export interface SessionInfo {
-  account: string | null;
-  /** The token's `exp`, in milliseconds since the epoch; null when it carries
-   * none. Unverified: for display and for the expiry timer only. */
-  expires_at: number | null;
-}
-
 export async function getSession() {
   const res = await fetch("/api/session", { cache: "no-store" });
-  return json<SessionInfo>(res);
+  return json<SessionClaims>(res);
 }
 
 export async function getConfig() {
