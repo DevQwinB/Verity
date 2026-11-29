@@ -131,6 +131,8 @@ only if that file does not exist yet; it also creates the local database under `
 
 ### Prove it works end to end
 
+[![Scheduled E2E Smoke Test](https://github.com/DevQwinB/Verity/actions/workflows/e2e.yml/badge.svg)](https://github.com/DevQwinB/Verity/actions/workflows/e2e.yml)
+
 With `pnpm dev` running, in another terminal:
 
 ```bash
@@ -870,11 +872,15 @@ full tally.
 - **False-accept rate** needs a manual audit sample and is reported as `null`.
 - **One backend instance** runs the indexer and keeper; artifacts are on its
   local disk; webhooks are delivered once with no retry.
-- **Containers.** The three images build, and the full stack has been run
-  from them (Postgres, migrations, backend, three re-executors, dashboard)
-  and passed the smoke test, using podman with the services started one by
-  one. `docker-compose.yml` describes the same services but has not itself
-  been executed: the machine this was developed on has no compose provider.
+- **Containers.** CI builds the three images, and its `compose-up` job starts
+  Postgres, the migration, the backend and the dashboard from
+  `docker-compose.yml` with throwaway keys against the dev deployment's
+  contract IDs. It fails if the migration does not exit 0, if `/health/live` or
+  the dashboard does not answer, or if `/health` does not report a working
+  database; a testnet outage alone does not fail it. It runs neither the
+  re-executors (the `fleet` profile) nor the smoke test. The full stack with
+  three re-executors has passed the smoke test from these images under podman,
+  with the services started one by one.
 
 ## License
 
