@@ -6,7 +6,7 @@ import { escrowGateFor } from "../../chain/clients.js";
 import { minChallengerBond, readSubmission } from "../../chain/actions.js";
 import { env } from "../../config/env.js";
 import { assertSimulated, buildWithAccountCheck, parseGateCall, relaySignedXdr, server } from "../../chain/rpc.js";
-import { bufFromHex, sha256Bytes, toChainTaskType } from "../../chain/mappers.js";
+import { bufFromHex, escrowRefBytes, toChainTaskType } from "../../chain/mappers.js";
 import { canonicalJson } from "../../chain/canonical.js";
 import { HttpError } from "../../http-error.js";
 import { findOrCreateMarketplaceForAccount } from "../marketplaces/routes.js";
@@ -140,7 +140,7 @@ export async function submissionsRoutes(app: FastifyInstance) {
     const assembled = await buildWithAccountCheck(() =>
       client.submit({
         agent,
-        escrow_ref: sha256Bytes(body.escrow_ref),
+        escrow_ref: escrowRefBytes(body.escrow_ref),
         escrow_value: BigInt(body.escrow_value),
         task_type: toChainTaskType(body.task_type),
         input_hash: bufFromHex(body.input_hash),

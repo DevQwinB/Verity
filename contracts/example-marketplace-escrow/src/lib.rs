@@ -1,11 +1,11 @@
 #![no_std]
 
-//! Reference contract only — demonstrates the drop-in wrapper pattern any real
-//! marketplace's own escrow contract uses to gate its `release()` on Verity's
-//! `EscrowGate.finalize()` before paying an agent. Not deployed as part of
-//! Verity's own stack; shipped as integration documentation an external
-//! integrator can copy the pattern from (Rust) or reimplement against the
-//! exported EscrowGate contract spec (any language via stellar-sdk bindings).
+//! Reference marketplace escrow contract — demonstrates the drop-in wrapper
+//! pattern a marketplace's own escrow contract uses to gate its `release()` on
+//! Verity's `EscrowGate.finalize()` before paying an agent.
+//! `deploy_testnet.sh` deploys it next to `EscrowGate` so the smoke suite can
+//! exercise a payout and a refund; external integrators can copy the pattern
+//! (Rust) or reimplement against the exported `EscrowGate` contract spec.
 //!
 //! The contract is initialized atomically at deployment via `__constructor`,
 //! fixing the Verity `EscrowGate` address so setup cannot be front-run. Each
