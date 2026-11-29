@@ -10,8 +10,9 @@ mod events;
 mod storage;
 
 use events::{
-    ChallengeOpened, ChallengeResolved, Finalized, ReexecutorApprovalChanged,
-    ReexecutorRegistered, ReexecutorStakeWithdrawn, ReplayAttested, Slashed, SubmissionCreated,
+    AdminChanged, AdminProposed, ChallengeExpired, ChallengeOpened, ChallengeResolved, Finalized,
+    ReexecutorApprovalChanged, ReexecutorRegistered, ReexecutorStakeWithdrawn, ReplayAttested,
+    Slashed, SubmissionCreated, TreasuryChanged, VoterRewarded,
 };
 use soroban_sdk::{contract, contractimpl, panic_with_error, Address, BytesN, Env};
 use verity_common::{
@@ -45,6 +46,13 @@ fn validate_config(cfg: &ConfigRecord) -> Result<(), Error> {
     {
         return Err(Error::InvalidConfig);
     }
+    // The tiers exist so that a larger escrow can be challenged for longer.
+    // With the small window the longer one, submit() would give a small job
+    // more time than a large one. Equal windows are fine: one window for
+    // every escrow, as the dev deployment has.
+    if cfg.window_tier_small_s > cfg.window_tier_large_s {
+        return Err(Error::InvalidConfig);
+    }
     if cfg.agent_bond_min_bps == 0 || cfg.agent_bond_min_bps > ConfigRecord::MAX_BPS {
         return Err(Error::InvalidConfig);
     }
@@ -55,6 +63,14 @@ fn validate_config(cfg: &ConfigRecord) -> Result<(), Error> {
         return Err(Error::InvalidConfig);
     }
     if cfg.reexecutor_slash_bps > ConfigRecord::MAX_BPS {
+        return Err(Error::InvalidConfig);
+    }
+    // The challenger's share and the voters' share come out of the same
+    // forfeited amount, so together they cannot be more than all of it.
+    // u64, so that two values near u32::MAX cannot wrap past the check.
+    if cfg.slash_split_challenger_bps as u64 + cfg.voter_reward_bps as u64
+        > ConfigRecord::MAX_BPS as u64
+    {
         return Err(Error::InvalidConfig);
     }
     if cfg.quorum_min_reexecutors == 0 {
@@ -107,17 +123,94 @@ fn consensus_outcome(sub: &SubmissionRecord) -> Result<Option<Verdict>, Error> {
     Ok(None)
 }
 
+/// Sets aside cfg_voter_reward_bps of an amount that was just forfeited, for
+/// the re-executors who voted with the consensus, and returns that share so
+/// the caller pays out only the rest. Nothing is set aside unless a bonded
+/// consensus set the verdict: a window that merely elapsed was settled by
+/// nobody's vote, so nobody is paid for one.
+fn set_aside_reward(e: &Env, sub: &SubmissionRecord, forfeited: i128) -> Result<i128, Error> {
+    if sub.resolution_method != ResolutionMethod::ReexecutionConsensus {
+        return Ok(0);
+    }
+    let share = checked_bps(forfeited, sub.cfg_voter_reward_bps)?;
+    if share <= 0 {
+        return Ok(0);
+    }
+    let pool = storage::get_reward_pool(e, sub.id)
+        .checked_add(share)
+        .ok_or(Error::Overflow)?;
+    storage::set_reward_pool(e, sub.id, pool);
+    Ok(share)
+}
+
+/// Pays `reexecutor` whatever it is owed from the submission's reward pool
+/// and has not drawn yet, and returns the amount. A voter is owed
+/// `pool * its vote's weight / the winning side's weight`, rounded down, where
+/// the weight is the stake the vote was tallied with. The winning weights add
+/// up to the winning side's total, so the payments can never add up to more
+/// than the pool; what rounding leaves over stays in the contract.
+///
+/// The pool can grow after a voter was first paid, when a wrong voter is
+/// slashed later, so the amount already drawn is recorded and only the
+/// difference is paid. One voter per call: nothing here loops over voters.
+fn pay_voter_reward(
+    e: &Env,
+    sub: &SubmissionRecord,
+    reexecutor: &Address,
+    recorded_vote: bool,
+) -> Result<i128, Error> {
+    // wrong_vote() is None unless a consensus finalized the submission.
+    if wrong_vote(sub) != Some(!recorded_vote) {
+        return Ok(0);
+    }
+    let winning_weight = if recorded_vote {
+        sub.bonded_weight_matched
+    } else {
+        sub.bonded_weight_mismatched
+    };
+    let weight = storage::get_vote_weight(e, sub.id, reexecutor);
+    let pool = storage::get_reward_pool(e, sub.id);
+    if winning_weight <= 0 || weight <= 0 || pool <= 0 {
+        return Ok(0);
+    }
+    let owed = pool
+        .checked_mul(weight)
+        .ok_or(Error::Overflow)?
+        .checked_div(winning_weight)
+        .ok_or(Error::Overflow)?;
+    let paid = storage::get_reward_paid(e, sub.id, reexecutor);
+    let due = owed.checked_sub(paid).ok_or(Error::Overflow)?;
+    if due <= 0 {
+        return Ok(0);
+    }
+    storage::set_reward_paid(e, sub.id, reexecutor, owed);
+    let bond_asset = storage::get_bond_asset(e).ok_or(Error::NotInitialized)?;
+    soroban_sdk::token::TokenClient::new(e, &bond_asset).transfer(
+        &e.current_contract_address(),
+        reexecutor.clone(),
+        &due,
+    );
+    VoterRewarded {
+        submission_id: sub.id,
+        reexecutor: reexecutor.clone(),
+        amount: due,
+    }
+    .publish(e);
+    Ok(due)
+}
+
 /// Moves every bond this submission holds to where the terminal verdict says
 /// it belongs. After this runs the contract custodies nothing for the
-/// submission: both the agent's bond and (if a challenge was opened) the
-/// challenger's bond have been paid out.
+/// submission but its reward pool: both the agent's bond and (if a challenge
+/// was opened) the challenger's bond have been paid out, less the share of a
+/// forfeited bond that a consensus verdict sets aside for the winning voters.
 ///
 /// - Verified: the agent's bond is returned. A challenger who disputed it
 ///   and lost forfeits their bond to the agent they wrongly accused — that
 ///   forfeit is what makes a frivolous challenge cost something.
 /// - Slashed: the agent's bond is forfeited. A prevailing challenger gets
 ///   their own bond back plus slash_split_challenger_bps of the agent's; the
-///   rest (or all of it, absent a challenger) goes to the admin/treasury.
+///   rest (or all of it, absent a challenger) goes to the treasury.
 /// - ExpiredUnverified: nothing was established either way — an unresolved
 ///   challenge, or a window that closed without quorum while a re-executor
 ///   had reported a mismatch — so nobody was proven wrong and every bond
@@ -135,26 +228,38 @@ fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(), Error> {
     match sub.verdict {
         Verdict::Verified => {
             let forfeited = challenge.as_ref().map(|c| c.bond).unwrap_or(0);
-            let total = sub.bond_amount.checked_add(forfeited).ok_or(Error::Overflow)?;
+            let reward = set_aside_reward(e, sub, forfeited)?;
+            let total = sub
+                .bond_amount
+                .checked_add(forfeited)
+                .ok_or(Error::Overflow)?
+                .checked_sub(reward)
+                .ok_or(Error::Overflow)?;
             pay(&sub.agent, total);
         }
         Verdict::Slashed => {
-            let admin = storage::get_admin(e).ok_or(Error::NotInitialized)?;
+            let treasury = storage::get_treasury(e).ok_or(Error::NotInitialized)?;
+            let reward = set_aside_reward(e, sub, sub.bond_amount)?;
             if let Some(chal) = challenge {
                 let challenger_share =
                     checked_bps(sub.bond_amount, sub.cfg_slash_split_challenger_bps)?;
                 let remainder = sub
                     .bond_amount
                     .checked_sub(challenger_share)
+                    .ok_or(Error::Overflow)?
+                    .checked_sub(reward)
                     .ok_or(Error::Overflow)?;
                 let to_challenger = chal.bond.checked_add(challenger_share).ok_or(Error::Overflow)?;
                 pay(&chal.challenger, to_challenger);
-                pay(&admin, remainder);
+                pay(&treasury, remainder);
             } else {
                 // Pure replay-consensus slash: no challenger exists to reward,
-                // so the forfeited agent bond routes to the admin/treasury
-                // account configured in the constructor.
-                pay(&admin, sub.bond_amount);
+                // so the forfeited agent bond, less the voters' share, goes to
+                // the treasury.
+                pay(
+                    &treasury,
+                    sub.bond_amount.checked_sub(reward).ok_or(Error::Overflow)?,
+                );
             }
         }
         Verdict::ExpiredUnverified => {
@@ -208,7 +313,7 @@ fn apply_slash(
     let bond_asset = storage::get_bond_asset(e).ok_or(Error::NotInitialized)?;
     let token = soroban_sdk::token::TokenClient::new(e, &bond_asset);
     let contract_address = e.current_contract_address();
-    let admin = storage::get_admin(e).ok_or(Error::NotInitialized)?;
+    let treasury = storage::get_treasury(e).ok_or(Error::NotInitialized)?;
     // Only a challenger whose challenge was upheld earns a share; one who
     // lost has no claim on the stake of the voters who disagreed with them.
     let prevailing_challenger = storage::get_challenge(e, sub.id)
@@ -218,18 +323,33 @@ fn apply_slash(
         Some(_) => checked_bps(amount, sub.cfg_slash_split_challenger_bps)?,
         None => 0,
     };
-    let remainder = amount.checked_sub(challenger_share).ok_or(Error::Overflow)?;
+    let reward = set_aside_reward(e, sub, amount)?;
+    let remainder = amount
+        .checked_sub(challenger_share)
+        .ok_or(Error::Overflow)?
+        .checked_sub(reward)
+        .ok_or(Error::Overflow)?;
     if let Some(challenger) = prevailing_challenger {
         if challenger_share > 0 {
             token.transfer(&contract_address, challenger, &challenger_share);
         }
     }
     if remainder > 0 {
-        token.transfer(&contract_address, admin, &remainder);
+        token.transfer(&contract_address, treasury, &remainder);
     }
 
     Slashed { submission_id: sub.id, reexecutor: reexecutor.clone(), amount }.publish(e);
     Ok(amount)
+}
+
+/// Authenticates `admin` and checks that it is the stored admin.
+fn require_admin(e: &Env, admin: &Address) -> Result<(), Error> {
+    let stored_admin = storage::get_admin(e).ok_or(Error::NotInitialized)?;
+    admin.require_auth();
+    if admin != &stored_admin {
+        return Err(Error::NotAdmin);
+    }
+    Ok(())
 }
 
 #[contract]
@@ -244,6 +364,7 @@ impl EscrowGate {
             panic_with_error!(&e, err);
         }
         storage::set_admin(&e, &admin);
+        storage::set_treasury(&e, &admin);
         storage::set_bond_asset(&e, &bond_asset);
         storage::set_config(&e, &config);
     }
@@ -289,6 +410,69 @@ impl EscrowGate {
         storage::bump_instance(&e);
 
         ReexecutorApprovalChanged { reexecutor, approved }.publish(&e);
+        Ok(())
+    }
+
+    /// First half of handing the admin role to another address. Nothing
+    /// changes hands until that address calls `accept_admin`, so a mistyped
+    /// address cannot take the role: it can only fail to accept. A later
+    /// proposal replaces this one.
+    ///
+    /// Like every admin entrypoint, this reads and writes no submission,
+    /// challenge or vote. Whoever holds the role, it decides no verdict.
+    pub fn propose_admin(e: Env, admin: Address, new_admin: Address) -> Result<(), Error> {
+        require_admin(&e, &admin)?;
+        storage::set_pending_admin(&e, &new_admin);
+        storage::bump_instance(&e);
+
+        AdminProposed {
+            proposed_admin: new_admin,
+            admin,
+        }
+        .publish(&e);
+        Ok(())
+    }
+
+    /// Second half: the proposed address takes the role. Only that address
+    /// can call this and it has to sign, which shows its key is held before
+    /// the old admin gives the role up. The treasury does not move with the
+    /// role: forfeits keep going where they went until `set_treasury`.
+    pub fn accept_admin(e: Env, new_admin: Address) -> Result<(), Error> {
+        let old_admin = storage::get_admin(&e).ok_or(Error::NotInitialized)?;
+        let pending = storage::get_pending_admin(&e).ok_or(Error::NoPendingAdmin)?;
+        new_admin.require_auth();
+        if new_admin != pending {
+            return Err(Error::NotPendingAdmin);
+        }
+        storage::set_admin(&e, &new_admin);
+        storage::clear_pending_admin(&e);
+        storage::bump_instance(&e);
+
+        AdminChanged {
+            new_admin,
+            old_admin,
+        }
+        .publish(&e);
+        Ok(())
+    }
+
+    /// Admin-gated: the account forfeited agent bonds and slashed stake are
+    /// paid to from now on, submissions already in flight included. It
+    /// changes who receives the treasury's share and nothing else: no
+    /// verdict, no amount, and no payment already made. The account must be
+    /// able to receive the bond asset, because a settlement that cannot pay
+    /// it fails.
+    pub fn set_treasury(e: Env, admin: Address, treasury: Address) -> Result<(), Error> {
+        require_admin(&e, &admin)?;
+        let old_treasury = storage::get_treasury(&e).ok_or(Error::NotInitialized)?;
+        storage::set_treasury(&e, &treasury);
+        storage::bump_instance(&e);
+
+        TreasuryChanged {
+            new_treasury: treasury,
+            old_treasury,
+        }
+        .publish(&e);
         Ok(())
     }
 
@@ -363,6 +547,7 @@ impl EscrowGate {
             cfg_slash_split_challenger_bps: cfg.slash_split_challenger_bps,
             cfg_challenger_bond_min_bps: cfg.challenger_bond_min_bps,
             cfg_reexecutor_slash_bps: cfg.reexecutor_slash_bps,
+            cfg_voter_reward_bps: cfg.voter_reward_bps,
         };
         storage::set_submission(&e, id, &record);
 
@@ -488,6 +673,21 @@ impl EscrowGate {
         if sub.finalized {
             return Err(Error::ChallengeWindowClosed);
         }
+        // With no challenge open, the verdict of a window is settled the moment
+        // the window closes: finalize() only reads the tally, whenever somebody
+        // calls it. A vote accepted after that would change a verdict that was
+        // already decided, and the outcome would depend on who reached the
+        // chain first. The deadline second is closed, as it is for
+        // open_challenge and finalize.
+        //
+        // A challenged submission is the exception: resolve_challenge needs a
+        // consensus, and that may only form after the window, so votes on it
+        // are accepted until it is finalized.
+        if storage::get_challenge(&e, submission_id).is_none()
+            && e.ledger().timestamp() >= sub.submitted_at.saturating_add(sub.challenge_window_s)
+        {
+            return Err(Error::ChallengeWindowClosed);
+        }
         // The agent being checked cannot vote on its own work.
         if reexecutor == sub.agent {
             return Err(Error::AgentCannotAttest);
@@ -500,6 +700,9 @@ impl EscrowGate {
         }
 
         storage::mark_attested(&e, submission_id, &reexecutor, matched);
+        // The stake this vote is tallied with below. A reward is shared by
+        // this weight, not by whatever the stake is when it is paid.
+        storage::set_vote_weight(&e, submission_id, &reexecutor, info.stake_amount);
         info.open_attestations = info.open_attestations.saturating_add(1);
         storage::set_reexecutor(&e, &reexecutor, &info);
         storage::bump_instance(&e);
@@ -558,6 +761,9 @@ impl EscrowGate {
         {
             apply_slash(&e, &sub, &reexecutor, &mut info)?;
         }
+        // A vote on the winning side of a consensus is paid its share of the
+        // pool as it stands. claim_voter_reward() pays what is added later.
+        pay_voter_reward(&e, &sub, &reexecutor, recorded_vote)?;
         info.open_attestations = info.open_attestations.saturating_sub(1);
         storage::set_reexecutor(&e, &reexecutor, &info);
         storage::mark_released(&e, submission_id, &reexecutor);
@@ -574,6 +780,15 @@ impl EscrowGate {
     ) -> Result<(), Error> {
         challenger.require_auth();
         let sub = storage::get_submission(&e, submission_id).ok_or(Error::SubmissionNotFound)?;
+        // The agent may not challenge its own submission, as it may not vote on
+        // it (AgentCannotAttest). On a slash the challenger is paid a share of
+        // the forfeited bond, so a self-challenge would hand part of that bond
+        // back to the party that forfeited it, and it would take the one
+        // challenge slot from an honest challenger. Only this address is
+        // refused: another address the agent controls looks like anyone else.
+        if challenger == sub.agent {
+            return Err(Error::AgentCannotChallenge);
+        }
         if sub.finalized {
             return Err(Error::ChallengeWindowClosed);
         }
@@ -583,6 +798,18 @@ impl EscrowGate {
         }
         if storage::get_challenge(&e, submission_id).is_some() {
             return Err(Error::ChallengeAlreadyOpen);
+        }
+        // A challenge is a bet against an outcome that is still open. Once the
+        // bonded votes already decide the submission, in either direction, a
+        // challenger adds no information and takes no risk: after a mismatch
+        // consensus they would collect the challenger's share of a slash that
+        // was already certain. finalize() settles such a submission as it is.
+        //
+        // This is checked when the challenge is opened and not again: votes
+        // cast afterwards still count, and may form the consensus that
+        // resolve_challenge needs.
+        if consensus_outcome(&sub)?.is_some() {
+            return Err(Error::ConsensusAlreadyReached);
         }
         let min_bond = checked_bps(sub.escrow_value, sub.cfg_challenger_bond_min_bps)?;
         // Mirrors submit(): the proportional minimum rounds down to zero for
@@ -676,17 +903,30 @@ impl EscrowGate {
             return Ok(sub.verdict);
         }
 
-        let (verdict, method) = if let Some(chal) = storage::get_challenge(&e, submission_id) {
+        let (verdict, method) = if let Some(mut chal) = storage::get_challenge(&e, submission_id) {
             match chal.resolution {
                 Resolution::None => {
                     let deadline = chal.opened_at.saturating_add(sub.challenge_window_s);
                     if e.ledger().timestamp() < deadline || consensus_outcome(&sub)?.is_some() {
                         return Ok(Verdict::Pending);
                     }
+                    // Nobody resolved it in time. The record says so before
+                    // anything is settled, so get_challenge() no longer
+                    // shows an open challenge on a finalized submission.
+                    chal.resolution = Resolution::Expired;
+                    chal.resolution_method = ResolutionMethod::WindowElapsed;
+                    storage::set_challenge(&e, submission_id, &chal);
+                    ChallengeExpired { submission_id }.publish(&e);
                     (Verdict::ExpiredUnverified, ResolutionMethod::WindowElapsed)
                 }
                 Resolution::Upheld => (Verdict::Slashed, chal.resolution_method),
                 Resolution::Rejected => (Verdict::Verified, chal.resolution_method),
+                // Only the branch above writes this, in the call that also
+                // marks the submission finalized, so the early return has
+                // already answered. The arm keeps the match total.
+                Resolution::Expired => {
+                    (Verdict::ExpiredUnverified, ResolutionMethod::WindowElapsed)
+                }
             }
         } else {
             let now = e.ledger().timestamp();
@@ -727,6 +967,11 @@ impl EscrowGate {
         if storage::is_slashed(&e, submission_id, &reexecutor) {
             return Err(Error::AlreadySlashed);
         }
+        // Once the attestation lock has been released the vote is settled;
+        // stake deposited afterwards must never be taken for an older vote.
+        if storage::is_released(&e, submission_id, &reexecutor) {
+            return Err(Error::AttestationAlreadyReleased);
+        }
         let sub = storage::get_submission(&e, submission_id).ok_or(Error::SubmissionNotFound)?;
         if !sub.finalized {
             return Err(Error::SubmissionNotFinalized);
@@ -749,6 +994,35 @@ impl EscrowGate {
         Ok(amount)
     }
 
+    /// Pays a winning voter what it is owed from the reward pool and has not
+    /// drawn yet, and returns the amount (0 when there is nothing to pay).
+    /// release_attestation_lock() already pays the share of the pool as it
+    /// stands then; this is for what a later slash of a wrong voter adds.
+    /// Permissionless: the money only ever goes to the voter, and every
+    /// input is state the contract already holds.
+    pub fn claim_voter_reward(
+        e: Env,
+        submission_id: u64,
+        reexecutor: Address,
+    ) -> Result<i128, Error> {
+        let sub = storage::get_submission(&e, submission_id).ok_or(Error::SubmissionNotFound)?;
+        if !sub.finalized {
+            return Err(Error::SubmissionNotFinalized);
+        }
+        let recorded_vote = match storage::get_attestation(&e, submission_id, &reexecutor) {
+            Some(vote) => vote,
+            None => return Ok(0),
+        };
+        let paid = pay_voter_reward(&e, &sub, &reexecutor, recorded_vote)?;
+        storage::bump_instance(&e);
+        Ok(paid)
+    }
+
+    /// What has been set aside for the winning voters of a submission so far.
+    pub fn get_reward_pool(e: Env, id: u64) -> i128 {
+        storage::get_reward_pool(&e, id)
+    }
+
     pub fn get_submission(e: Env, id: u64) -> Option<SubmissionRecord> {
         storage::get_submission(&e, id)
     }
@@ -763,6 +1037,24 @@ impl EscrowGate {
 
     pub fn get_admin(e: Env) -> Option<Address> {
         storage::get_admin(&e)
+    }
+
+    /// The address a `propose_admin` is waiting on, if there is one.
+    pub fn get_pending_admin(e: Env) -> Option<Address> {
+        storage::get_pending_admin(&e)
+    }
+
+    /// The account forfeited bonds and slashed stake are paid to.
+    pub fn get_treasury(e: Env) -> Option<Address> {
+        storage::get_treasury(&e)
+    }
+
+    /// The token every bond and stake is paid in. It is set by the constructor
+    /// and never changes, so a client can read it once to know which token it
+    /// is about to move, and a backend can check it is configured for the
+    /// same one.
+    pub fn get_bond_asset(e: Env) -> Option<Address> {
+        storage::get_bond_asset(&e)
     }
 }
 
