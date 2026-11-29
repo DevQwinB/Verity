@@ -263,6 +263,22 @@ abandon; it is picked up again after a restart. A second signal exits at once wi
 Allow more than 25 s for the container to stop: `docker-compose.yml` sets
 `stop_grace_period: 30s`, and with `docker run` pass `--stop-timeout 30` (as above).
 
+### Health and metrics
+
+With `METRICS_PORT` set, the worker serves two endpoints:
+
+- `GET /healthz` answers `200` while the last successful assignment poll is less than
+  `3 x POLL_INTERVAL_MS` old and `503` otherwise, with `last_poll_ok_at`, `voting_blocked_until`
+  and `heartbeat_failing`. The worker does not poll again until the assignments of the last poll
+  are done, nor while the contract refuses its votes, so both show as `503`.
+- `GET /metrics` is Prometheus text: `verity_reexecutor_polls_total`, `_votes_total`,
+  `_vote_errors_total`, `_replay_duration_seconds`, `_replay_infrastructure_errors_total`,
+  `_retrieval_transient_total`, `_assignments_pending`, `_voting_blocked`,
+  `_heartbeat_failures_total` and `_last_poll_success_timestamp_seconds`.
+
+The image and `docker-compose.yml` health checks call `/healthz` when `METRICS_PORT` is set.
+Docker only marks the container unhealthy; it does not restart it on that alone.
+
 ### Environment variables
 
 | Variable | Default | Description |
@@ -277,6 +293,8 @@ Allow more than 25 s for the container to stop: `docker-compose.yml` sets
 | `HEARTBEAT_INTERVAL_MS` | `15000` | Milliseconds between background liveness heartbeats (`POST /v1/reexecutors/:id/heartbeat`, minimum `1000`); keep well under the backend's `REEXECUTOR_LIVENESS_S` (`60` s). |
 | `RETRIEVAL_RETRY_BUDGET_S` | `120` | Seconds an unreachable retrieval target is retried before checking outbound connectivity and voting mismatch (capped at half the submission's challenge window, minimum `1`). |
 | `REPLAY_CONCURRENCY` | `1` | Assignments worked on at the same time (minimum `1`). Votes are still sent one at a time. |
+| `METRICS_PORT` | *(unset)* | Port for `GET /healthz` and `GET /metrics`. Nothing listens when unset. |
+| `METRICS_HOST` | `127.0.0.1` | Address the health and metrics listener binds. It has no authentication. |
 | `CONNECTIVITY_CHECK_URL` | `SOROBAN_RPC_URL` | Endpoint probed before blaming a retrieval target for a transient network failure; if unreachable, the worker casts no vote. |
 
 ## Writing replayable work

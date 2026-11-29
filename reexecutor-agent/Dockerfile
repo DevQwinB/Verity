@@ -42,4 +42,7 @@ COPY --from=build /app/reexecutor-agent/node_modules ./reexecutor-agent/node_mod
 COPY --from=build /app/reexecutor-agent/dist ./reexecutor-agent/dist
 WORKDIR /app/reexecutor-agent
 USER node
+# Passes when METRICS_PORT is unset: there is no endpoint to ask.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
+  CMD test -z "$METRICS_PORT" || wget -qO /dev/null "http://127.0.0.1:$METRICS_PORT/healthz" || exit 1
 CMD ["node", "dist/index.js"]
