@@ -1,29 +1,10 @@
 import { createDb } from "@verity/db";
-import type { Database } from "@verity/db";
-import type { Kysely } from "kysely";
 import { env } from "./config/env.js";
 
-let _db: Kysely<Database> | null = null;
+export let db = createDb(env.DATABASE_URL);
 
-export function getDb(): Kysely<Database> {
-  if (!_db) {
-    _db = createDb(process.env.DATABASE_URL ?? env.DATABASE_URL);
-  }
-  return _db;
+/** Points every module at another database. Only the database-backed tests use
+ * this; importers see the new value through the live binding. */
+export function setDb(next: typeof db): void {
+  db = next;
 }
-
-export function setDb(customDb: Kysely<Database> | null): void {
-  _db = customDb;
-}
-
-export const db: Kysely<Database> = new Proxy({} as Kysely<Database>, {
-  get(_target, prop) {
-    const target = getDb() as any;
-    const val = target[prop];
-    if (typeof val === "function") {
-      return val.bind(target);
-    }
-    return val;
-  },
-});
-

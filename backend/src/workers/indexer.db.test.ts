@@ -1,239 +1,158 @@
 import "../test/env-setup.js";
 import assert from "node:assert/strict";
-import test from "node:test";
-import { isDbTestEnabled, setupTestDb, reset, teardownTestDb, db } from "../test/db-harness.js";
+import { after, before, beforeEach, test } from "node:test";
+import { dbTests, reset, setupTestDb, snapshot, teardownTestDb } from "../test/db-harness.js";
+import { insertMarketplace, insertReexecutor, insertSubmission } from "../test/db-fixtures.js";
+import { db } from "../db.js";
+import { gateConfigSource } from "../chain/config.js";
 import { handleEvent, indexerChain } from "./indexer.js";
-import { verdictChain } from "../modules/submissions/verdict.js";
 
-test.before(async () => {
-  if (isDbTestEnabled) {
-    await setupTestDb();
-  }
+const closedAt = new Date("2026-11-22T10:00:00Z");
+
+// The chain as the handlers see it.
+gateConfigSource.fetch = async () =>
+  ({ quorum_min_reexecutors: 2, reexecutor_allowlist: false, min_stake_floor: 1000n }) as any;
+indexerChain.readSubmission = async () =>
+  ({
+    escrow_value: 1000n,
+    bond_amount: 100n,
+    submitted_at: 1_700_000_000n,
+    challenge_window_s: 300n,
+    cfg_challenger_bond_min_bps: 500,
+    finalized: false,
+    match_votes: 0,
+    mismatch_votes: 0,
+    resolution_method: { tag: "Pending", values: undefined },
+  }) as any;
+indexerChain.reexecutorInfo = async () => ({ active: true, approved: true, stake_amount: 4500n }) as any;
+indexerChain.finalizeOnChain = async () => {
+  throw new Error("no test here should reach finalize()");
+};
+
+before(async () => {
+  if (!dbTests.skip) await setupTestDb();
+});
+after(async () => {
+  if (!dbTests.skip) await teardownTestDb();
 });
 
-test.after(async () => {
-  if (isDbTestEnabled) {
-    await teardownTestDb();
-  }
+let marketplaceId: string;
+beforeEach(async () => {
+  if (dbTests.skip) return;
+  await reset();
+  marketplaceId = await insertMarketplace();
 });
 
-let defaultMarketplaceId: string;
-
-test.beforeEach(async () => {
-  if (isDbTestEnabled) {
-    await reset();
-    const mkt = await db
-      .insertInto("marketplace")
-      .values({
-        stellar_account: "GA" + "A".repeat(54),
-        name: "Test Marketplace",
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    defaultMarketplaceId = mkt.id;
-  }
-});
-
-function fakeSubmission(overrides: Record<string, any> = {}) {
-  return {
-    escrow_ref: "00".repeat(32),
-    marketplace_id: defaultMarketplaceId,
-    agent_id: "agent-1",
-    task_type: "deterministic" as const,
-    input_hash: "11".repeat(32),
-    claimed_output_hash: "22".repeat(32),
-    bond_amount: "100",
-    bond_asset: "native",
-    escrow_value: "1000",
-    challenge_window_s: 300,
-    status: "pending" as const,
-    ...overrides,
-  };
+/** Handles the event, then handles it again and requires that nothing changed. */
+async function handleTwice(topic: unknown[], value: unknown, txHash: string) {
+  await handleEvent(topic, value, 100, txHash, closedAt);
+  const once = await snapshot();
+  await handleEvent(topic, value, 100, txHash, closedAt);
+  assert.deepEqual(await snapshot(), once, `replaying ${String(topic[0])} changed the database`);
 }
 
-test("each event type twice in a row produces the same rows (idempotence)", {
-  skip: !isDbTestEnabled ? "VERITY_DB_TESTS=1 not set" : false,
-}, async () => {
-  // 1. submission_created
-  // Seed a draft submission that matches chain_tx_hash
-  const draftTxHash = "tx_hash_draft_1";
-  const draft = await db
-    .insertInto("submission")
-    .values(fakeSubmission({ chain_tx_hash: draftTxHash }))
-    .returningAll()
-    .executeTakeFirstOrThrow();
+const count = async (table: "replay" | "challenge" | "slashing_event" | "webhook_delivery") =>
+  (await db.selectFrom(table).select("id").execute()).length;
 
-  indexerChain.assignReplayJobs = async () => {};
-  indexerChain.escalateToFullReplay = async () => {};
-  verdictChain.readSubmission = async () => null;
-  indexerChain.readSubmission = async () =>
-    ({
-      id: 1n,
-      agent: "GA...",
-      escrow_value: 1000n,
-      bond_amount: 100n,
-      submitted_at: 1700000000n,
-      challenge_window_s: 300n,
-      cfg_challenger_bond_min_bps: 500,
-    } as any);
+const submissionRow = (id: string) =>
+  db.selectFrom("submission").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
 
-  const subCreatedTopic = ["submission_created", "1"];
-  const subCreatedValue = {
-    agent: "GA...",
-    escrow_ref: Buffer.alloc(32),
-    escrow_value: 1000n,
-    bond: 100n,
-  };
+const adopted = (overrides: Record<string, unknown> = {}) =>
+  insertSubmission(marketplaceId, { chain_submission_id: "1", ...overrides });
 
-  // Run twice
-  await handleEvent(subCreatedTopic, subCreatedValue, 100, draftTxHash);
-  const afterFirstSub = await db.selectFrom("submission").selectAll().where("id", "=", draft.id).executeTakeFirstOrThrow();
-  assert.equal(afterFirstSub.chain_submission_id, "1");
+test("submission_created twice adopts the draft once and assigns one quorum", dbTests, async () => {
+  const draft = await insertSubmission(marketplaceId, { chain_tx_hash: "submit_tx" });
+  for (let i = 0; i < 4; i++) await insertReexecutor();
 
-  await handleEvent(subCreatedTopic, subCreatedValue, 100, draftTxHash);
-  const afterSecondSub = await db.selectFrom("submission").selectAll().where("id", "=", draft.id).executeTakeFirstOrThrow();
-  assert.deepEqual(
-    { ...afterFirstSub, updated_at: null },
-    { ...afterSecondSub, updated_at: null }
+  await handleTwice(
+    ["submission_created", 1n],
+    { agent: draft.agent_id, escrow_ref: Buffer.alloc(32), escrow_value: 1000n, bond: 100n },
+    "submit_tx"
   );
 
-  const subs = await db.selectFrom("submission").selectAll().execute();
-  assert.equal(subs.length, 1);
+  assert.equal((await submissionRow(draft.id)).chain_submission_id, "1");
+  assert.ok((await count("replay")) > 0, "replay jobs are assigned");
+});
 
-  // 2. replay_attested
-  const reexecutorAccount = "GDREEXECUTOR1";
-  const rex = await db
-    .insertInto("reexecutor")
-    .values({
-      stellar_account: reexecutorAccount,
-      stake_amount: "5000",
-      stake_asset: "native",
-      active: true,
-      approved: true,
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+test("replay_attested twice records one vote", dbTests, async () => {
+  const sub = await adopted();
+  const rex = await insertReexecutor();
 
-  const replayTopic = ["replay_attested", "1"];
-  const replayValue = {
-    reexecutor: reexecutorAccount,
-    output_hash: Buffer.alloc(32, 1),
-    matched: true,
-  };
-
-  // Run twice
-  await handleEvent(replayTopic, replayValue, 101, "vote_tx_1");
-  const replaysFirst = await db.selectFrom("replay").selectAll().where("submission_id", "=", draft.id).execute();
-  assert.equal(replaysFirst.length, 1);
-  assert.equal(replaysFirst[0].status, "confirmed_onchain");
-
-  await handleEvent(replayTopic, replayValue, 101, "vote_tx_1");
-  const replaysSecond = await db.selectFrom("replay").selectAll().where("submission_id", "=", draft.id).execute();
-  assert.equal(replaysSecond.length, 1);
-  assert.deepEqual(
-    { ...replaysFirst[0], executed_at: null },
-    { ...replaysSecond[0], executed_at: null }
+  await handleTwice(
+    ["replay_attested", 1n],
+    { reexecutor: rex.stellar_account, output_hash: Buffer.alloc(32, 1), matched: true },
+    "vote_tx"
   );
 
-  // 3. challenge_opened
-  const chalTopic = ["challenge_opened", "1"];
-  const chalValue = {
-    challenger: "GCHALLENGER1",
-    bond: 500n,
-  };
-
-  // Run twice
-  await handleEvent(chalTopic, chalValue, 102, "chal_tx_1");
-  const challengesFirst = await db.selectFrom("challenge").selectAll().where("submission_id", "=", draft.id).execute();
-  assert.equal(challengesFirst.length, 1);
-  const subAfterChal1 = await db.selectFrom("submission").selectAll().where("id", "=", draft.id).executeTakeFirstOrThrow();
-  assert.equal(subAfterChal1.status, "disputed");
-
-  await handleEvent(chalTopic, chalValue, 102, "chal_tx_1");
-  const challengesSecond = await db.selectFrom("challenge").selectAll().where("submission_id", "=", draft.id).execute();
-  assert.equal(challengesSecond.length, 1);
-  assert.deepEqual(challengesFirst[0], challengesSecond[0]);
-
-  // 4. finalized
-  const finalizedTopic = ["finalized", "1"];
-  const finalizedValue = {
-    verdict: { tag: "Verified", values: undefined },
-  };
-
-  // Run twice
-  await handleEvent(finalizedTopic, finalizedValue, 103, "finalize_tx_1");
-  const subAfterFin1 = await db.selectFrom("submission").selectAll().where("id", "=", draft.id).executeTakeFirstOrThrow();
-  assert.equal(subAfterFin1.status, "verified");
-
-  await handleEvent(finalizedTopic, finalizedValue, 103, "finalize_tx_1");
-  const subAfterFin2 = await db.selectFrom("submission").selectAll().where("id", "=", draft.id).executeTakeFirstOrThrow();
-  assert.equal(subAfterFin2.status, "verified");
-
-  // 5. slashed
-  indexerChain.reexecutorInfo = async () => ({
-    active: true,
-    approved: true,
-    stake_amount: 4500n,
-  });
-
-  const slashTopic = ["slashed", "1"];
-  const slashValue = {
-    reexecutor: reexecutorAccount,
-    amount: 500n,
-  };
-
-  // Run twice
-  await handleEvent(slashTopic, slashValue, 104, "slash_tx_1");
-  const slashesFirst = await db.selectFrom("slashing_event").selectAll().where("reexecutor_id", "=", rex.id).execute();
-  assert.equal(slashesFirst.length, 1);
-  const rexAfterSlash1 = await db.selectFrom("reexecutor").selectAll().where("id", "=", rex.id).executeTakeFirstOrThrow();
-  assert.equal(rexAfterSlash1.slashed_count, 1);
-
-  await handleEvent(slashTopic, slashValue, 104, "slash_tx_1");
-  const slashesSecond = await db.selectFrom("slashing_event").selectAll().where("reexecutor_id", "=", rex.id).execute();
-  assert.equal(slashesSecond.length, 1);
-  assert.deepEqual(slashesFirst[0], slashesSecond[0]);
-
-  const rexAfterSlash2 = await db.selectFrom("reexecutor").selectAll().where("id", "=", rex.id).executeTakeFirstOrThrow();
-  assert.equal(rexAfterSlash2.slashed_count, 1);
+  assert.equal(await count("replay"), 1);
+  const vote = await db.selectFrom("replay").selectAll().where("submission_id", "=", sub.id).executeTakeFirstOrThrow();
+  assert.equal(vote.status, "confirmed_onchain");
 });
 
-test("slashed event increments slashed_count exactly once even on replay", {
-  skip: !isDbTestEnabled ? "VERITY_DB_TESTS=1 not set" : false,
-}, async () => {
-  const account = "GDSLASHED_ONCE";
-  const rex = await db
-    .insertInto("reexecutor")
+test("challenge_opened twice records one challenge and one set of webhook rows", dbTests, async () => {
+  const sub = await adopted();
+  await db
+    .insertInto("webhook_subscription")
     .values({
-      stellar_account: account,
-      stake_amount: "10000",
-      stake_asset: "native",
+      marketplace_id: marketplaceId,
+      url: "https://127.0.0.1:1/hook",
+      secret: "secret",
+      events: ["submission.disputed"],
       active: true,
-      approved: true,
-      slashed_count: 0,
     })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+    .execute();
 
-  indexerChain.reexecutorInfo = async () => ({
-    active: false,
-    approved: false,
-    stake_amount: 0n,
+  await handleEvent(["challenge_opened", 1n], { challenger: "GCHALLENGER", bond: 500n }, 100, "chal_tx", closedAt);
+  // The send happens in the background; let it settle before comparing rows.
+  await waitFor(async () => {
+    const rows = await db.selectFrom("webhook_delivery").select("status").execute();
+    return rows.length === 1 && rows[0].status !== "pending";
   });
+  await handleTwice(["challenge_opened", 1n], { challenger: "GCHALLENGER", bond: 500n }, "chal_tx");
 
-  const slashTopic = ["slashed", "99"];
-  const slashValue = {
-    reexecutor: account,
-    amount: 10000n,
-  };
-
-  await handleEvent(slashTopic, slashValue, 200, "same_tx_hash_123");
-  await handleEvent(slashTopic, slashValue, 200, "same_tx_hash_123");
-  await handleEvent(slashTopic, slashValue, 200, "same_tx_hash_123");
-
-  const rexUpdated = await db.selectFrom("reexecutor").selectAll().where("id", "=", rex.id).executeTakeFirstOrThrow();
-  assert.equal(rexUpdated.slashed_count, 1);
-
-  const slashEvents = await db.selectFrom("slashing_event").selectAll().where("reexecutor_id", "=", rex.id).execute();
-  assert.equal(slashEvents.length, 1);
+  assert.equal(await count("challenge"), 1);
+  assert.equal(await count("webhook_delivery"), 1);
+  assert.equal((await submissionRow(sub.id)).status, "disputed");
 });
+
+test("finalized twice moves the submission to its verdict once", dbTests, async () => {
+  const sub = await adopted();
+
+  await handleTwice(["finalized", 1n], { verdict: { tag: "Verified", values: undefined } }, "finalize_tx");
+
+  const row = await submissionRow(sub.id);
+  assert.equal(row.status, "verified");
+  assert.equal(row.finalize_tx_hash, "finalize_tx");
+});
+
+test("slashed twice increments slashed_count exactly once", dbTests, async () => {
+  await adopted();
+  const rex = await insertReexecutor();
+
+  await handleTwice(["slashed", 1n], { reexecutor: rex.stellar_account, amount: 500n }, "slash_tx");
+
+  assert.equal(await count("slashing_event"), 1);
+  const row = await db.selectFrom("reexecutor").selectAll().where("id", "=", rex.id).executeTakeFirstOrThrow();
+  assert.equal(row.slashed_count, 1);
+});
+
+test("the remaining event types are replay safe too", dbTests, async () => {
+  await adopted();
+  const account = "GDNEWREEXECUTOR";
+  await handleTwice(["reexecutor_registered", account], { active: true, stake_amount: 5000n }, "stake_tx");
+  await handleTwice(["reexecutor_stake_withdrawn", account], { new_stake: 10n, active: false }, "withdraw_tx");
+  await handleTwice(["reexecutor_approval_changed", account], { approved: true }, "approve_tx");
+  await handleTwice(["challenge_opened", 1n], { challenger: "GCHALLENGER", bond: 500n }, "chal_tx");
+  await handleTwice(["challenge_expired", 1n], {}, "expire_tx");
+
+  const challenge = await db.selectFrom("challenge").selectAll().executeTakeFirstOrThrow();
+  assert.equal(challenge.resolution, "expired");
+});
+
+async function waitFor(done: () => Promise<boolean>, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await done())) {
+    if (Date.now() > deadline) throw new Error("timed out waiting for the database");
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
