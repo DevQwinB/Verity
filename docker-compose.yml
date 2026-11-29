@@ -19,11 +19,14 @@ x-reexecutor: &reexecutor
     dockerfile: reexecutor-agent/Dockerfile
   restart: unless-stopped
   profiles: [fleet]
+  # Longer than the worker's 25 s shutdown grace (reexecutor-agent/src/shutdown.ts).
   stop_grace_period: 30s
+  # Passes when METRICS_PORT is unset: there is no endpoint to ask.
   healthcheck:
-    test: ["CMD-SHELL", "[ -z \"$$METRICS_PORT\" ] || wget -qO- http://127.0.0.1:$${METRICS_PORT}/healthz >/dev/null || exit 1"]
+    test: ["CMD-SHELL", 'test -z "$$METRICS_PORT" || wget -qO /dev/null "http://127.0.0.1:$$METRICS_PORT/healthz" || exit 1']
     interval: 15s
     timeout: 5s
+    start_period: 30s
     retries: 3
   depends_on:
     backend:
@@ -33,6 +36,12 @@ x-reexecutor-env: &reexecutor-env
   <<: *chain-env
   BACKEND_URL: http://backend:3001
   POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-3000}
+  HEARTBEAT_INTERVAL_MS: ${HEARTBEAT_INTERVAL_MS:-}
+  RETRIEVAL_RETRY_BUDGET_S: ${RETRIEVAL_RETRY_BUDGET_S:-}
+  REPLAY_CONCURRENCY: ${REPLAY_CONCURRENCY:-}
+  METRICS_PORT: ${METRICS_PORT:-}
+  METRICS_HOST: ${METRICS_HOST:-}
+  CONNECTIVITY_CHECK_URL: ${CONNECTIVITY_CHECK_URL:-}
 
 services:
   postgres:
@@ -90,6 +99,18 @@ services:
       ARTIFACT_STORAGE_DIR: /app/backend/.artifacts
       # The dashboard forwards each visitor's address for rate limiting.
       TRUST_PROXY: "true"
+      ATTESTATION_SIGNING_SECRET: ${ATTESTATION_SIGNING_SECRET:-}
+      RUN_WORKERS: ${RUN_WORKERS:-}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-}
+      REEXECUTOR_LIVENESS_S: ${REEXECUTOR_LIVENESS_S:-}
+      REPLAY_OVERASSIGN: ${REPLAY_OVERASSIGN:-}
+      REPLAY_REASSIGN_AFTER_S: ${REPLAY_REASSIGN_AFTER_S:-}
+      DRAFT_TTL_S: ${DRAFT_TTL_S:-}
+      ARTIFACT_MAX_BYTES: ${ARTIFACT_MAX_BYTES:-}
+      ARTIFACT_MAX_TOTAL_BYTES: ${ARTIFACT_MAX_TOTAL_BYTES:-}
+      ARTIFACT_UPLOADS_PER_MINUTE: ${ARTIFACT_UPLOADS_PER_MINUTE:-}
+      DB_POOL_MAX: ${DB_POOL_MAX:-}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-}
     volumes:
       - backend_artifacts:/app/backend/.artifacts
     depends_on:

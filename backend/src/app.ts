@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import type { FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
@@ -6,7 +7,7 @@ import { sql } from "kysely";
 import { ZodError } from "zod";
 import { env } from "./config/env.js";
 import { db } from "./db.js";
-import { server } from "./chain/rpc.js";
+import { checkNetwork, server } from "./chain/rpc.js";
 import { contractErrorName } from "./chain/actions.js";
 import { HttpError } from "./http-error.js";
 import { authPlugin } from "./auth/plugin.js";
@@ -42,9 +43,17 @@ type Readiness = { code: number; body: unknown };
 async function computeReadiness(): Promise<Readiness> {
   const database = await check(() => sql`select 1`.execute(db));
   let latestLedger: number | null = null;
-  const rpc = await check(async () => {
-    latestLedger = (await server.getLatestLedger()).sequence;
-  });
+  // `network` is false for an RPC that serves another network, and also for one
+  // that cannot say which it serves.
+  const [rpc, network] = await Promise.all([
+    check(async () => {
+      latestLedger = (await server.getLatestLedger()).sequence;
+    }),
+    check(async () => {
+      const problem = checkNetwork(env.NETWORK_PASSPHRASE, (await server.getNetwork()).passphrase);
+      if (problem) throw new Error(problem);
+    }),
+  ]);
   let indexerLag: number | null = null;
   if (database && latestLedger !== null) {
     const cursor = await db
@@ -56,7 +65,7 @@ async function computeReadiness(): Promise<Readiness> {
     if (cursor) indexerLag = Math.max(0, latestLedger - Number(cursor.last_ledger));
   }
   const indexer = indexerLag === null || indexerLag <= MAX_INDEXER_LAG_LEDGERS;
-  const ok = database && rpc && indexer;
+  const ok = database && rpc && network && indexer;
   return {
     code: ok ? 200 : 503,
     body: {
@@ -65,7 +74,7 @@ async function computeReadiness(): Promise<Readiness> {
       network_passphrase: env.NETWORK_PASSPHRASE,
       escrow_gate_contract_id: env.ESCROW_GATE_CONTRACT_ID,
       workers: env.RUN_WORKERS,
-      checks: { database, rpc, indexer, indexer_lag_ledgers: indexerLag },
+      checks: { database, rpc, network, indexer, indexer_lag_ledgers: indexerLag },
     },
   };
 }
@@ -79,28 +88,48 @@ async function check(fn: () => Promise<unknown>): Promise<boolean> {
   }
 }
 
-export function buildApp() {
+/** The account a valid bearer token names, if there is one. Used only to key
+ * the per-account rate limit: routes that need an account still go through
+ * requireAuth, which rejects a bad token rather than ignoring it. An invalid
+ * token names no account, so it consumes only the address budget. */
+function bearerAccount(req: FastifyRequest): string | undefined {
+  const header = req.headers.authorization;
+  if (!header?.startsWith("Bearer ")) return undefined;
+  try {
+    return verifyJwt(header.slice("Bearer ".length)).sub;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function buildApp() {
+  // 1 MiB for every request body except POST /v1/artifacts, which sizes its own
+  // from ARTIFACT_MAX_BYTES (modules/artifacts/routes.ts).
   const app = Fastify({ logger: true, trustProxy: env.TRUST_PROXY, bodyLimit: 1_048_576 });
   app.register(cookie);
   app.register(helmet);
-  // One bucket per signed-in account, otherwise per client address — the
-  // dashboard's server reads all arrive from one address, so it forwards the
-  // browser's (see TRUST_PROXY).
-  app.register(rateLimit, {
+  // Two independent limiters, because a request must draw from both budgets
+  // and the plugin runs at most one limiter per request. Registering it twice
+  // gives each registration its own store and its own "already ran" marker.
+  // Awaiting matters: the limiter is installed through onRoute, so it must be
+  // loaded before the routes below are declared.
+
+  // 1. Per client address, always. Every account one client signs in as draws
+  //    from the same address budget, so minting identities cannot multiply it.
+  await app.register(rateLimit, {
     max: env.RATE_LIMIT_PER_MINUTE,
     timeWindow: "1 minute",
     allowList: (req) => isHealthPath(req.url),
-    keyGenerator: (req) => {
-      const header = req.headers.authorization;
-      if (header?.startsWith("Bearer ")) {
-        try {
-          return `account:${verifyJwt(header.slice("Bearer ".length)).sub}`;
-        } catch {
-          // fall through: an invalid token is rate limited by address
-        }
-      }
-      return `ip:${req.ip}`;
-    },
+    keyGenerator: (req) => `ip:${req.ip}`,
+  });
+
+  // 2. Per account, on top of the address budget. Unauthenticated requests
+  //    (and bad tokens) skip it; the address bucket still bounds them.
+  await app.register(rateLimit, {
+    max: env.RATE_LIMIT_PER_MINUTE,
+    timeWindow: "1 minute",
+    allowList: (req) => isHealthPath(req.url) || bearerAccount(req) === undefined,
+    keyGenerator: (req) => `account:${bearerAccount(req)}`,
   });
 
   // Bad input and contract-level rejections are the caller's problem, not a
@@ -119,6 +148,13 @@ export function buildApp() {
     const contractError = contractErrorName(err);
     if (contractError) {
       return reply.code(422).send({ error: `EscrowGate rejected the transaction: ${contractError}`, contract_error: contractError });
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    const accountNotFound = /Account not found:\s*(G[A-Z0-9]{55})/.exec(msg);
+    if (accountNotFound) {
+      return reply.code(400).send({
+        error: `account ${accountNotFound[1]} does not exist on this network; fund it first`,
+      });
     }
     const statusCode = (err as { statusCode?: number }).statusCode;
     if (statusCode && statusCode < 500) {
