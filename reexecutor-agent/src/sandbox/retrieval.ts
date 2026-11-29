@@ -2,6 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import { isIP } from "node:net";
 import { lookup } from "node:dns/promises";
+import zlib from "node:zlib";
 import { Networks } from "@stellar/stellar-sdk";
 import { canonicalHash } from "./canonical.js";
 import { isPrivateAddress } from "./address.js";
@@ -118,19 +119,67 @@ export function getPinned(target: PinnedTarget, totalTimeoutMs = TOTAL_TIMEOUT_M
         },
       },
       (res) => {
+        // Only a body that will be read is decoded. Any other status settles the
+        // outcome by itself, so an encoding we cannot read there must not turn a
+        // retryable 429 or 503 into a mismatch. 204 and 205 have no body.
+        const status = res.statusCode ?? 0;
+        const hasBody = status >= 200 && status < 300 && status !== 204 && status !== 205;
+        const encoding = hasBody ? (res.headers["content-encoding"] ?? "").trim().toLowerCase() : "";
+
+        let stream: NodeJS.ReadableStream = res;
+        let decompressor: zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress | null = null;
+
+        if (encoding && encoding !== "identity") {
+          if (encoding === "gzip" || encoding === "x-gzip") {
+            decompressor = zlib.createGunzip();
+          } else if (encoding === "deflate") {
+            decompressor = zlib.createInflate();
+          } else if (encoding === "br") {
+            decompressor = zlib.createBrotliDecompress();
+          } else {
+            reject(new Error(`unsupported content-encoding: ${encoding}`));
+            res.destroy();
+            req.destroy();
+            return;
+          }
+
+          decompressor.on("error", (err) => {
+            reject(new Error(`decompression failed: ${err.message}`));
+            res.destroy();
+            req.destroy();
+          });
+
+          res.on("error", (err) => {
+            decompressor?.destroy();
+            reject(new RetrievalTransientError(`response interrupted: ${err.message}`));
+          });
+
+          res.pipe(decompressor);
+          stream = decompressor;
+        } else {
+          res.on("error", (err) => reject(new RetrievalTransientError(`response interrupted: ${err.message}`)));
+        }
+
         const chunks: Buffer[] = [];
         let size = 0;
-        res.on("data", (chunk: Buffer) => {
+        stream.on("data", (chunk: Buffer) => {
           size += chunk.length;
           if (size > MAX_BODY_BYTES) {
-            req.destroy();
             reject(new Error("retrieval response too large"));
+            if (decompressor) {
+              decompressor.destroy();
+            }
+            res.destroy();
+            req.destroy();
             return;
           }
           chunks.push(chunk);
         });
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
-        res.on("error", (err) => reject(new RetrievalTransientError(`response interrupted: ${err.message}`)));
+        stream.on("end", () => {
+          const decoder = new TextDecoder("utf-8");
+          const body = decoder.decode(Buffer.concat(chunks));
+          resolve({ status, body });
+        });
       }
     );
     req.on("timeout", () => req.destroy(new RetrievalTransientError(`no response within ${TIMEOUT_MS / 1000}s`)));

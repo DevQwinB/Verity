@@ -72,6 +72,7 @@ All client-initiated mutations and authenticated actions flow through route hand
 | `/api/session` | `GET` | *(none)* | Decodes the `sub` claim from the `verity_jwt` cookie and returns `{ account }` (or `{ account: null }` if unauthenticated/expired). |
 | `/api/friendbot` | `POST` | `https://friendbot.stellar.org` | Faucet request for testnet funding. Only permits funding the currently signed-in account (returns 401 if unauthenticated). |
 | `/api/artifacts` | `POST` | `POST /v1/artifacts` | Forwards artifact creation payload to backend via `proxyToBackend`. |
+| `/api/artifacts/[hash]` | `GET` | `GET /v1/artifacts/:hash` | The whole of a stored artifact as plain text, for the "Show all" link under a shortened preview. Verified against its sha256; no session needed. |
 | `/api/submissions` | `POST` | `POST /v1/submissions` | Forwards new task submission to backend via `proxyToBackend`. |
 | `/api/submissions/[id]/relay` | `POST` | `POST /v1/submissions/:id/relay` | Relays signed on-chain transaction for a submission via `proxyToBackend`. |
 | `/api/submissions/[id]/challenge` | `POST` | `POST /v1/submissions/:id/challenge` | Forwards challenge initiation for a submission via `proxyToBackend`. |
@@ -91,6 +92,7 @@ All client-initiated mutations and authenticated actions flow through route hand
 
 Server components fetch public read data directly from the backend using `src/lib/server-api.ts`:
 - **`cache: "no-store"`**: Verdicts, states, and stakes reflect live on-chain state indexed by the backend; stale cached reads are avoided.
+- **Artifacts** are immutable, so `src/lib/artifacts.ts` keeps copies that match their sha256 in a size-bounded in-memory cache.
 - **20-second timeout (`BACKEND_READ_TIMEOUT_MS`)**: Read operations abort if the backend takes longer than 20 seconds.
 - **Client IP forwarding**: Passes the visitor's `x-forwarded-for` header to the backend to preserve per-client rate limiting.
 - **Error handling**: Unhandled fetch errors or non-404/400 failures throw `BackendError`, which renders `src/app/error.tsx` with user-friendly retry instructions.
