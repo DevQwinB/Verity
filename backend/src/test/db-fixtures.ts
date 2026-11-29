@@ -54,3 +54,14 @@ export async function insertReexecutor(overrides: Partial<Insertable<ReexecutorT
     .returningAll()
     .executeTakeFirstOrThrow();
 }
+
+/** An active subscription whose URL the SSRF guard refuses, so nothing leaves
+ * the machine when a test does let a delivery be attempted. */
+export async function subscribe(marketplaceId: string, events: string[]): Promise<string> {
+  const row = await db
+    .insertInto("webhook_subscription")
+    .values({ marketplace_id: marketplaceId, url: "https://127.0.0.1:1/hook", secret: "secret", events, active: true })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  return row.id;
+}
