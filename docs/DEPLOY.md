@@ -353,7 +353,7 @@ integers except `REPLAY_OVERASSIGN` and `DB_STATEMENT_TIMEOUT_MS`, which also ac
 | `ARTIFACT_UPLOADS_PER_MINUTE` | `30` | Uploads per minute per account **and** per client address on `POST /v1/artifacts`, on top of the general limits. Rotating tokens does not raise it. |
 | `DB_POOL_MAX` | `10` | Maximum concurrent connections in the Postgres pool. Read by the database package, not `env.ts`. |
 | `DB_STATEMENT_TIMEOUT_MS` | `30000` | Milliseconds before a query is cancelled; `0` disables the timeout. |
-| `ATTESTATION_SIGNING_SECRET` | the keeper key | Stellar secret key that signs verdict attestations. Give it its own key so rotating the fund-moving keeper key does not change every future attestation's signer. |
+| `ATTESTATION_SIGNING_SECRET` | the keeper key | Stellar secret key that signs verdict attestations. Give it its own key so rotating the fund-moving keeper key does not change every future attestation's signer. Its public key is published by `GET /v1/config` and `stellar.toml`; record it as `attestation_public_key` in `deployments/<name>.json` too (`VERITY_ATTESTATION_PUBLIC_KEY=G...` when running `scripts/deploy_testnet.sh`). |
 | `RATE_LIMIT_PER_MINUTE` | `300` | Requests per minute per client address, and again per account with a valid bearer token. Both apply, so extra accounts do not add address budget. `/health*` is exempt; `X-Forwarded-For` supplies the address only with `TRUST_PROXY=true`. |
 | `AUTH_REQUESTS_PER_MINUTE` | `20` | Requests per minute per client address to `GET /auth` and `POST /auth`, which mint identities. Far below `RATE_LIMIT_PER_MINUTE` so signing in as many accounts is slow. |
 
