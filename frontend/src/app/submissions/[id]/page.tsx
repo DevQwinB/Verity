@@ -20,42 +20,39 @@ import { explorerUrl, NETWORK_PASSPHRASE } from "../../../lib/config";
 import { ChallengeWindowCountdown } from "../../../components/challenge-window-countdown";
 import { OpenChallengeButton } from "../../../components/open-challenge-button";
 import { AttestationCheck } from "../../../components/attestation-check";
-
-/** How long the last rendered copy of a submission may stand in for a read
- * that failed. Every background refresh renders this read again, and a page
- * that throws then would be replaced by app/error.tsx; rendering the copy the
- * visitor is already looking at keeps it on screen, and the poll that noticed
- * the change is retried because the page's fingerprint did not move. It is
- * only used while the read fails, and only briefly, so a recovered backend is
- * never held back by it. */
-const LAST_GOOD_MS = 60_000;
-const LAST_GOOD_MAX = 64;
-const lastGood = new Map<string, { at: number; detail: SubmissionDetail }>();
-
-function keepLastGood(id: string, detail: SubmissionDetail) {
-  lastGood.delete(id);
-  lastGood.set(id, { at: Date.now(), detail });
-  const now = Date.now();
-  for (const [key, kept] of lastGood) {
-    if (lastGood.size <= LAST_GOOD_MAX && now - kept.at < LAST_GOOD_MS) break;
-    lastGood.delete(key);
-  }
-}
+import { submissionFingerprint } from "../../../lib/submission-status";
+import { lastGood } from "../../../lib/last-good";
 
 const loadSubmissionDetail = cache(async (id: string): Promise<SubmissionDetail | null> => {
   try {
     const detail = await backendGetOrNull<SubmissionDetail>(`/v1/submissions/${id}`);
-    if (detail) keepLastGood(id, detail);
+    if (detail) lastGood.submissions.keep(id, detail);
     return detail;
   } catch (err) {
     // Next's own control-flow errors (dynamic rendering, redirects) must pass.
     unstable_rethrow(err);
-    const kept = lastGood.get(id);
-    if (!kept || Date.now() - kept.at >= LAST_GOOD_MS) throw err;
+    const kept = lastGood.submissions.get(id);
+    if (!kept) throw err;
     console.error(`submission page: ${id} could not be read; rendering the last copy`, err);
-    return kept.detail;
+    return kept;
   }
 });
+
+/** The deployment's rules are read on every render too, so a refresh needs a
+ * stand-in for them as well. */
+async function loadConfig(): Promise<GateConfig> {
+  try {
+    const config = await backendGet<GateConfig>("/v1/config");
+    lastGood.config.keep("config", config);
+    return config;
+  } catch (err) {
+    unstable_rethrow(err);
+    const kept = lastGood.config.get("config");
+    if (!kept) throw err;
+    console.error("submission page: config could not be read; rendering the last copy", err);
+    return kept;
+  }
+}
 
 export async function generateMetadata({
   params,
@@ -110,7 +107,7 @@ export default async function SubmissionDetailPage({
   const { id } = await params;
   const [detail, config] = await Promise.all([
     loadSubmissionDetail(id),
-    backendGet<GateConfig>("/v1/config"),
+    loadConfig(),
   ]);
   if (!detail) notFound();
   const { submission, replays, spot_checks, challenge } = detail;

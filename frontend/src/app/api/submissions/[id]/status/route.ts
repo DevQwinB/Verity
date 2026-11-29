@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { unstable_rethrow } from "next/navigation";
 import { backendGetOrNull } from "../../../../../lib/server-api";
 import { submissionFingerprint } from "../../../../../lib/submission-status";
+import { lastGood } from "../../../../../lib/last-good";
 import type { SubmissionDetail } from "../../../../../lib/types";
 
 /** A small fingerprint of the parts of a submission that change while a page
@@ -16,6 +17,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   try {
     const detail = await backendGetOrNull<SubmissionDetail>(`/v1/submissions/${id}`);
     if (!detail) return NextResponse.json({ error: "not found" }, { status: 404 });
+    // Keeps the page's stand-in copy current, in case the refresh this answer
+    // may trigger cannot read the submission.
+    lastGood.submissions.keep(id, detail);
     return NextResponse.json({ fingerprint: submissionFingerprint(detail) });
   } catch (err) {
     // Let Next's own control-flow errors (dynamic rendering, redirects) pass.
