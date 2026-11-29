@@ -5,8 +5,15 @@ import type { GateConfig, Reexecutor, Submission, VerificationRatesReport } from
 import { buttonClasses } from "../components/ui/button";
 import { VerdictBadge } from "../components/verdict-badge";
 import { FundAccountButton } from "../components/fund-account-button";
-import { FREIGHTER_INSTALL_URL, TESTNET_EXPLORER_CONTRACT } from "../lib/config";
-import { bpsToPercent, formatDuration, formatRelativeTime, stroopsToXlm, truncateMiddle } from "../lib/format";
+import { FREIGHTER_INSTALL_URL, explorerUrl, isTestnetPassphrase } from "../lib/config";
+import {
+  bpsToPercent,
+  formatDuration,
+  formatRelativeTime,
+  formatUnits,
+  resolveBondAsset,
+  truncateMiddle,
+} from "../lib/format";
 
 const linkClass = "text-accent underline-offset-2 hover:underline";
 
@@ -48,6 +55,8 @@ export default async function HomePage() {
   const online = reexecutors.ok
     ? reexecutors.value.filter((r) => r.online && r.can_vote).length
     : null;
+  const asset = resolveBondAsset(config.bond_asset);
+  const onTestnet = isTestnetPassphrase(config.network_passphrase);
 
   return (
     <div className="space-y-20">
@@ -139,7 +148,7 @@ export default async function HomePage() {
             note={
               config.window_tier_large_s === config.window_tier_small_s
                 ? "for every submission"
-                : `${formatDuration(config.window_tier_large_s)} from ${stroopsToXlm(config.window_tier_small_ceiling)} XLM of escrow value`
+                : `${formatDuration(config.window_tier_large_s)} from ${formatUnits(config.window_tier_small_ceiling, asset.decimals, asset.symbol)} of escrow value`
             }
           />
         </dl>
@@ -193,10 +202,10 @@ export default async function HomePage() {
                 accounts may vote. The admin chooses the voters, not the verdicts.
               </li>
             )}
-            <li>This is Stellar testnet. The XLM has no value and the contracts are unaudited.</li>
+            <li>This is Stellar testnet. The {asset.symbol} has no value and the contracts are unaudited.</li>
           </ul>
           <a
-            href={TESTNET_EXPLORER_CONTRACT(config.escrow_gate_contract_id)}
+            href={explorerUrl("contract", config.escrow_gate_contract_id, config.network_passphrase)}
             target="_blank"
             rel="noreferrer"
             className={`mt-5 inline-block font-mono text-xs ${linkClass}`}
@@ -207,7 +216,9 @@ export default async function HomePage() {
       </section>
 
       <section>
-        <h2 className="text-2xl font-semibold tracking-tight">Try it with a testnet wallet</h2>
+        <h2 className="text-2xl font-semibold tracking-tight">
+          {onTestnet ? "Try it with a testnet wallet" : "Connect a Stellar wallet"}
+        </h2>
         <p className="mt-2 max-w-[60ch] text-sm leading-relaxed text-text-secondary">
           Every action here is a transaction you sign yourself. Verity never holds your key.
         </p>
@@ -222,22 +233,26 @@ export default async function HomePage() {
             </a>
           </li>
           <li>
-            <h3 className="text-sm font-medium">Switch it to Testnet</h3>
+            <h3 className="text-sm font-medium">{onTestnet ? "Switch it to Testnet" : "Match the configured network"}</h3>
             <p className="mt-2 text-sm leading-relaxed text-text-secondary">
-              In Freighter, open the network menu and choose Test Net. Connecting on any other
-              network is refused, so real funds are never at risk here.
+              {onTestnet
+                ? "In Freighter, open the network menu and choose Test Net. Connecting on any other network is refused, so real funds are never at risk here."
+                : "In Freighter, select the network matching this deployment. Connecting on any other network is refused."}
             </p>
           </li>
-          <li>
-            <h3 className="text-sm font-medium">Connect, then get test XLM</h3>
-            <p className="mt-2 text-sm leading-relaxed text-text-secondary">
-              Bonds and stakes need a balance. Friendbot, the testnet faucet, sends 10,000 test XLM
-              to a new account.
-            </p>
-            <div className="mt-4">
-              <FundAccountButton />
-            </div>
-          </li>
+          {onTestnet && (
+            <li>
+              <h3 className="text-sm font-medium">Connect, then get test XLM</h3>
+              <p className="mt-2 text-sm leading-relaxed text-text-secondary">
+                {asset.symbol === "XLM"
+                  ? "Bonds and stakes need a balance. Friendbot, the testnet faucet, sends 10,000 test XLM to a new account."
+                  : `Transaction fees need test XLM. Friendbot, the testnet faucet, sends 10,000 test XLM to a new account; bonds and stakes also need a ${asset.symbol} trustline and balance.`}
+              </p>
+              <div className="mt-4">
+                <FundAccountButton bondAsset={asset} networkPassphrase={config.network_passphrase} />
+              </div>
+            </li>
+          )}
         </ol>
         <p className="mt-10 max-w-[65ch] text-sm leading-relaxed text-text-secondary">
           Then{" "}
@@ -248,7 +263,7 @@ export default async function HomePage() {
           <Link href="/reexecutors/register" className={linkClass}>
             stake as a re-executor
           </Link>{" "}
-          and run a worker of your own. The minimum stake is {stroopsToXlm(config.min_stake_floor)} XLM.
+          and run a worker of your own. The minimum stake is {formatUnits(config.min_stake_floor, asset.decimals, asset.symbol)}.
         </p>
       </section>
     </div>

@@ -1,22 +1,60 @@
 import { cache } from "react";
-import { createHash } from "node:crypto";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, unstable_rethrow } from "next/navigation";
-import { backendGetImmutable, backendGetOrNull } from "../../../lib/server-api";
-import type { Artifact, Attestation, SubmissionDetail, ProofStatus } from "../../../lib/types";
+import { backendGet, backendGetOrNull } from "../../../lib/server-api";
+import type { Attestation, GateConfig, SubmissionDetail, ProofStatus } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
 import { VerdictBadge } from "../../../components/verdict-badge";
 import { AutoRefresh } from "../../../components/auto-refresh";
-import { stroopsToXlm, truncateMiddle, formatDuration, formatRelativeTime, windowDeadlineIso } from "../../../lib/format";
-import { TESTNET_EXPLORER_ACCOUNT, TESTNET_EXPLORER_TX } from "../../../lib/config";
+import {
+  truncateMiddle,
+  formatDuration,
+  formatRelativeTime,
+  recordedWindowDeadlineIso,
+  formatUnits,
+  resolveBondAsset,
+} from "../../../lib/format";
+import { explorerUrl, NETWORK_PASSPHRASE } from "../../../lib/config";
 import { ChallengeWindowCountdown } from "../../../components/challenge-window-countdown";
 import { OpenChallengeButton } from "../../../components/open-challenge-button";
+import { AttestationCheck } from "../../../components/attestation-check";
+import { submissionFingerprint } from "../../../lib/submission-status";
+import { lastGood } from "../../../lib/last-good";
+import { ARTIFACT_HASH, previewArtifact } from "../../../lib/artifact-cache";
+import { loadArtifact } from "../../../lib/artifacts";
 
-const loadSubmissionDetail = cache((id: string) =>
-  backendGetOrNull<SubmissionDetail>(`/v1/submissions/${id}`)
-);
+const loadSubmissionDetail = cache(async (id: string): Promise<SubmissionDetail | null> => {
+  try {
+    const detail = await backendGetOrNull<SubmissionDetail>(`/v1/submissions/${id}`);
+    if (detail) lastGood.submissions.keep(id, detail);
+    return detail;
+  } catch (err) {
+    // Next's own control-flow errors (dynamic rendering, redirects) must pass.
+    unstable_rethrow(err);
+    const kept = lastGood.submissions.get(id);
+    if (!kept) throw err;
+    console.error(`submission page: ${id} could not be read; rendering the last copy`, err);
+    return kept;
+  }
+});
+
+/** The deployment's rules are read on every render too, so a refresh needs a
+ * stand-in for them as well. */
+async function loadConfig(): Promise<GateConfig> {
+  try {
+    const config = await backendGet<GateConfig>("/v1/config");
+    lastGood.config.keep("config", config);
+    return config;
+  } catch (err) {
+    unstable_rethrow(err);
+    const kept = lastGood.config.get("config");
+    if (!kept) throw err;
+    console.error("submission page: config could not be read; rendering the last copy", err);
+    return kept;
+  }
+}
 
 export async function generateMetadata({
   params,
@@ -40,19 +78,15 @@ export async function generateMetadata({
 
 const linkClass = "text-accent underline-offset-2 hover:underline";
 
-/** The stored artifact behind a storage_ref, decoded for display. Null when
- * there is none or it cannot be read. Throws if sha256 does not match. */
-async function loadArtifact(ref: string | null): Promise<string | null> {
+type ArtifactPreview = ReturnType<typeof previewArtifact> & { href: string };
+
+/** The start of the stored artifact behind a storage_ref. Null when there is
+ * none. Throws when it cannot be read, or does not match its hash. */
+async function loadArtifactPreview(ref: string | null): Promise<ArtifactPreview | null> {
   const hash = ref?.split(/[\\/]/).pop();
-  if (!hash || !/^[0-9a-f]{64}$/.test(hash)) return null;
-  const artifact = await backendGetImmutable<Artifact>(`/v1/artifacts/${hash}`);
-  if (!artifact) return null;
-  const buf = Buffer.from(artifact.content_base64, "base64");
-  const actualHash = createHash("sha256").update(buf).digest("hex");
-  if (actualHash !== hash) {
-    throw new Error(`Artifact hash mismatch: expected ${hash}, got ${actualHash}`);
-  }
-  return buf.toString("utf8");
+  if (!hash || !ARTIFACT_HASH.test(hash)) return null;
+  const content = await loadArtifact(hash);
+  return content && { ...previewArtifact(content), href: `/api/artifacts/${hash}` };
 }
 
 type Loaded<T> = { ok: true; value: T } | { ok: false };
@@ -75,26 +109,31 @@ export default async function SubmissionDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const detail = await loadSubmissionDetail(id);
+  const [detail, config] = await Promise.all([
+    loadSubmissionDetail(id),
+    loadConfig(),
+  ]);
   if (!detail) notFound();
   const { submission, replays, spot_checks, challenge } = detail;
+  const asset = resolveBondAsset(config.bond_asset);
 
   const isDraft = submission.chain_submission_id === null;
 
-  const [proof, attestation, inputText, functionText, outputText] = await Promise.all([
-    settle(`/v1/submissions/${id}/proof`, backendGetImmutable<ProofStatus>(`/v1/submissions/${id}/proof`)),
+  const [proof, attestation, input, functionBody, output] = await Promise.all([
+    settle(`/v1/submissions/${id}/proof`, backendGetOrNull<ProofStatus>(`/v1/submissions/${id}/proof`)),
     settle(
       `/v1/submissions/${id}/attestation`,
       detail.has_attestation
         ? backendGetOrNull<Attestation>(`/v1/submissions/${id}/attestation`)
         : Promise.resolve(null)
     ),
-    settle(`artifact ${submission.input_ref}`, loadArtifact(submission.input_ref)),
-    settle(`artifact ${submission.function_ref}`, loadArtifact(submission.function_ref)),
-    settle(`artifact ${submission.claimed_output_ref}`, loadArtifact(submission.claimed_output_ref)),
+    settle(`artifact ${submission.input_ref}`, loadArtifactPreview(submission.input_ref)),
+    settle(`artifact ${submission.function_ref}`, loadArtifactPreview(submission.function_ref)),
+    settle(`artifact ${submission.claimed_output_ref}`, loadArtifactPreview(submission.claimed_output_ref)),
   ]);
+  const networkPassphrase = config.network_passphrase || NETWORK_PASSPHRASE;
 
-  const deadline = windowDeadlineIso(submission.submitted_at, submission.challenge_window_s);
+  const deadline = recordedWindowDeadlineIso(submission.submitted_at, submission.challenge_window_s);
   const open = submission.status === "pending" || submission.status === "disputed";
   // Keep reading until the verdict is in and its settlement has been recorded.
   const live = !isDraft && (open || (submission.chain_submission_id !== null && !submission.settled_at));
@@ -102,7 +141,12 @@ export default async function SubmissionDetailPage({
 
   return (
     <div className="space-y-6">
-      {live && <AutoRefresh />}
+      {live && (
+        <AutoRefresh
+          statusPath={`/api/submissions/${id}/status`}
+          initialFingerprint={submissionFingerprint(detail)}
+        />
+      )}
 
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
@@ -133,12 +177,18 @@ export default async function SubmissionDetailPage({
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Task type" value={submission.task_type} capitalize />
-        <Stat label="Agent bond" value={`${stroopsToXlm(submission.bond_amount)} XLM`} mono />
+        <Stat
+          label="Agent bond"
+          value={formatUnits(submission.bond_amount, asset.decimals, asset.symbol)}
+          mono
+        />
         <Stat label={isDraft ? "Drafted" : "Submitted"} value={formatRelativeTime(submission.submitted_at)} />
         <Card>
           <CardBody>
             {isDraft ? (
               <StatBody label="Challenge window" value="Not started" />
+            ) : deadline === null ? (
+              <StatBody label="Challenge window" value="Being read from the contract" />
             ) : submission.status === "pending" && !challenge ? (
               <ChallengeWindowCountdown deadlineIso={deadline} />
             ) : (
@@ -150,25 +200,27 @@ export default async function SubmissionDetailPage({
 
       <dl className="grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
         <Fact label="Agent">
-          <a href={TESTNET_EXPLORER_ACCOUNT(submission.agent_id)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+          <a href={explorerUrl("account", submission.agent_id, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
             {truncateMiddle(submission.agent_id, 8, 8)}
           </a>
         </Fact>
         {submission.escrow_value && (
           <Fact label="Declared escrow value">
-            <span className="font-mono">{stroopsToXlm(submission.escrow_value)} XLM</span>
+            <span className="font-mono">
+              {formatUnits(submission.escrow_value, asset.decimals, asset.symbol)}
+            </span>
           </Fact>
         )}
         {submission.chain_tx_hash && submission.chain_submission_id && (
           <Fact label="Submit transaction">
-            <a href={TESTNET_EXPLORER_TX(submission.chain_tx_hash)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+            <a href={explorerUrl("tx", submission.chain_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
               {truncateMiddle(submission.chain_tx_hash, 8, 8)}
             </a>
           </Fact>
         )}
         {submission.finalize_tx_hash && (
           <Fact label="Finalize transaction">
-            <a href={TESTNET_EXPLORER_TX(submission.finalize_tx_hash)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+            <a href={explorerUrl("tx", submission.finalize_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
               {truncateMiddle(submission.finalize_tx_hash, 8, 8)}
             </a>
           </Fact>
@@ -188,22 +240,22 @@ export default async function SubmissionDetailPage({
           <ArtifactBlock
             label={submission.task_type === "retrieval" ? "Request spec" : "Input"}
             hash={submission.input_hash}
-            text={inputText.ok ? inputText.value : null}
-            failed={!inputText.ok}
+            artifact={input.ok ? input.value : null}
+            failed={!input.ok}
           />
           {submission.task_type === "deterministic" && (
             <ArtifactBlock
               label="Function body"
               hash={submission.function_hash}
-              text={functionText.ok ? functionText.value : null}
-              failed={!functionText.ok}
+              artifact={functionBody.ok ? functionBody.value : null}
+              failed={!functionBody.ok}
             />
           )}
           <ArtifactBlock
             label="Claimed output"
             hash={submission.claimed_output_hash}
-            text={outputText.ok ? outputText.value : null}
-            failed={!outputText.ok}
+            artifact={output.ok ? output.value : null}
+            failed={!output.ok}
           />
         </CardBody>
       </Card>
@@ -246,12 +298,12 @@ export default async function SubmissionDetailPage({
                       </span>
                     )}
                     {r.slash_tx_hash && (
-                      <a href={TESTNET_EXPLORER_TX(r.slash_tx_hash)} target="_blank" rel="noreferrer" className="text-xs text-status-slashed underline-offset-2 hover:underline">
+                      <a href={explorerUrl("tx", r.slash_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className="text-xs text-status-slashed underline-offset-2 hover:underline">
                         slashed
                       </a>
                     )}
                     {r.tx_hash && (
-                      <a href={TESTNET_EXPLORER_TX(r.tx_hash)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
+                      <a href={explorerUrl("tx", r.tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
                         vote tx
                       </a>
                     )}
@@ -317,10 +369,13 @@ export default async function SubmissionDetailPage({
           {challenge ? (
             <div className="space-y-2 text-sm">
               <p>
-                <a href={TESTNET_EXPLORER_ACCOUNT(challenge.challenger_account)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+                <a href={explorerUrl("account", challenge.challenger_account, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
                   {truncateMiddle(challenge.challenger_account, 6, 6)}
                 </a>{" "}
-                bonded <span className="font-mono">{stroopsToXlm(challenge.challenger_bond)} XLM</span>{" "}
+                bonded{" "}
+                <span className="font-mono">
+                  {formatUnits(challenge.challenger_bond, asset.decimals, asset.symbol)}
+                </span>{" "}
                 against this submission {formatRelativeTime(challenge.opened_at)}.
               </p>
               <p className="text-text-secondary">
@@ -333,7 +388,7 @@ export default async function SubmissionDetailPage({
                       : "Open. It resolves when a quorum of re-executors reaches consensus, or expires one window after it was opened."}
               </p>
               {challenge.chain_tx_hash && (
-                <a href={TESTNET_EXPLORER_TX(challenge.chain_tx_hash)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
+                <a href={explorerUrl("tx", challenge.chain_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
                   View challenge transaction
                 </a>
               )}
@@ -347,6 +402,8 @@ export default async function SubmissionDetailPage({
               submissionId={submission.id}
               deadlineIso={deadline}
               minBondStroops={submission.min_challenger_bond}
+              networkPassphrase={networkPassphrase}
+              bondAsset={config.bond_asset}
             />
           ) : (
             <p className="text-sm text-text-tertiary">
@@ -370,7 +427,7 @@ export default async function SubmissionDetailPage({
             <dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2">
               {attestation.value.signer && (
                 <Fact label="Signer">
-                  <a href={TESTNET_EXPLORER_ACCOUNT(attestation.value.signer)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+                  <a href={explorerUrl("account", attestation.value.signer, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
                     {truncateMiddle(attestation.value.signer, 8, 8)}
                   </a>
                 </Fact>
@@ -382,6 +439,10 @@ export default async function SubmissionDetailPage({
             <pre className="max-h-64 overflow-auto rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed text-text-secondary">
               {JSON.stringify(attestation.value.payload, null, 2)}
             </pre>
+            <AttestationCheck
+              attestation={attestation.value}
+              chainSubmissionId={submission.chain_submission_id}
+            />
           </CardBody>
         </Card>
       )}
@@ -448,22 +509,17 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
-const PREVIEW_CHAR_LIMIT = 4096;
-
 function ArtifactBlock({
   label,
   hash,
-  text,
+  artifact,
   failed,
 }: {
   label: string;
   hash: string | null;
-  text: string | null;
+  artifact: ArtifactPreview | null;
   failed?: boolean;
 }) {
-  const isTruncated = text !== null && text.length > PREVIEW_CHAR_LIMIT;
-  const preview = isTruncated ? text.slice(0, PREVIEW_CHAR_LIMIT) : text;
-
   return (
     <div>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -472,26 +528,22 @@ function ArtifactBlock({
       </div>
       {failed ? (
         <p className="mt-2 text-sm text-text-tertiary">Could not be loaded right now.</p>
-      ) : text === null ? (
+      ) : artifact === null ? (
         <p className="mt-2 text-sm text-text-tertiary">Not stored on this deployment.</p>
-      ) : isTruncated ? (
-        <div className="mt-2 space-y-2">
-          <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed">
-            {preview}
-          </pre>
-          <details className="text-xs text-text-secondary">
-            <summary className="cursor-pointer text-accent underline-offset-2 hover:underline">
-              Show all ({Math.round(text.length / 1024)} KB)
-            </summary>
-            <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed">
-              {text}
-            </pre>
-          </details>
-        </div>
       ) : (
-        <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed">
-          {text}
-        </pre>
+        <>
+          <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed">
+            {artifact.preview}
+          </pre>
+          {artifact.truncated && (
+            <p className="mt-2 text-xs text-text-tertiary">
+              Shortened.{" "}
+              <a href={artifact.href} target="_blank" rel="noreferrer" className={linkClass}>
+                Show all ({Math.ceil(artifact.bytes / 1024)} KB)
+              </a>
+            </p>
+          )}
+        </>
       )}
     </div>
   );
