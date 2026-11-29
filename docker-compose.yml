@@ -19,6 +19,8 @@ x-reexecutor: &reexecutor
     dockerfile: reexecutor-agent/Dockerfile
   restart: unless-stopped
   profiles: [fleet]
+  # Longer than the worker's 25 s shutdown grace (reexecutor-agent/src/shutdown.ts).
+  stop_grace_period: 30s
   depends_on:
     backend:
       condition: service_healthy

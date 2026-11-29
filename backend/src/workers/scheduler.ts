@@ -351,6 +351,7 @@ export async function purgeDraftsOnce(): Promise<number> {
     .selectFrom("submission")
     .select([
       "id",
+      "agent_id",
       "task_type",
       "escrow_value",
       "min_challenger_bond",

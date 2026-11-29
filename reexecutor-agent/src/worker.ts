@@ -109,6 +109,8 @@ export interface WorkerOptions {
   replayConcurrency?: number;
   /** Source of backoff jitter, in [0, 1). */
   random?: () => number;
+  /** Once aborted, no further assignment is started. */
+  stopping?: AbortSignal;
   resyncCooldownMs?: number;
   retrievalRetryBudgetS?: number;
   connectivityCheckUrl?: string;
@@ -130,6 +132,8 @@ export interface ReexecutorWorker {
   sync: () => Promise<ReexecutorSyncRow>;
   resync: () => Promise<ReexecutorSyncRow | null>;
   pollOnce: () => Promise<void>;
+  /** Submissions being worked on right now. */
+  inProgress: () => string[];
   beat: () => Promise<void>;
   startHeartbeat: () => Heartbeat;
   stop: () => void;
@@ -149,6 +153,7 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     pollIntervalMs = 3000,
     replayConcurrency = 1,
     random = Math.random,
+    stopping,
     resyncCooldownMs = DEFAULT_RESYNC_COOLDOWN_MS,
     retrievalRetryBudgetS = 120,
     connectivityCheckUrl = process.env.CONNECTIVITY_CHECK_URL ?? process.env.SOROBAN_RPC_URL ?? "https://soroban-testnet.stellar.org",
@@ -178,6 +183,9 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
    * Entries live only while the backend still lists the assignment (see
    * `pruneToListed`). */
   const firstUnreachableAt = new Map<string, number>();
+
+  /** Submissions being worked on right now. */
+  const running = new Set<string>();
 
   /** Retry state and deadline per submission. Only the deadline is remembered
    * from the chain; everything that can change is read again before acting.
@@ -465,7 +473,7 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     const fresh = new Map<string, { record: SubmissionLike; at: number }>();
     const queue: Assignment[] = [];
     for (const a of due) {
-      if (now() < votingBlockedUntil) return;
+      if (now() < votingBlockedUntil || stopping?.aborted) return;
       const id = a.chain_submission_id;
       const entry = entryFor(id);
       try {
@@ -485,8 +493,9 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
 
     const lane = async () => {
       for (let a = queue.shift(); a; a = queue.shift()) {
-        if (now() < votingBlockedUntil) return;
+        if (now() < votingBlockedUntil || stopping?.aborted) return;
         const id = a.chain_submission_id;
+        running.add(id);
         try {
           // A record older than one poll interval is read again: it may have
           // been finalized while other assignments ran.
@@ -494,6 +503,8 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
           await processAssignment(a, seen && now() - seen.at < pollIntervalMs ? seen.record : await readSubmission(id));
         } catch (err) {
           failed(id, err);
+        } finally {
+          running.delete(id);
         }
       }
     };
@@ -504,7 +515,7 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     // While voting is blocked, skip the assignment poll as well as the
     // heartbeat so the backend does not keep refreshing last_seen_at and
     // handing quorum seats to a worker that cannot cast a vote.
-    if (now() < votingBlockedUntil) return;
+    if (now() < votingBlockedUntil || stopping?.aborted) return;
     clearBlockTimer();
     heartbeat?.start();
 
@@ -583,6 +594,7 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     sync,
     resync,
     pollOnce,
+    inProgress: () => [...running],
     beat,
     startHeartbeat: ensureHeartbeat,
     stop,

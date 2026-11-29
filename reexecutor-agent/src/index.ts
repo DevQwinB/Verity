@@ -16,6 +16,7 @@ import {
 } from "./sep10.js";
 import { findConfigMismatches, type BackendConfig } from "./config.js";
 import { ApiError, createWorker } from "./worker.js";
+import { handleStopSignals, runUntilStopped, SHUTDOWN_GRACE_MS } from "./shutdown.js";
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -213,7 +214,13 @@ async function main() {
     }
   }
 
+  // Handlers go in before anything runs: as PID 1 in a container the process
+  // would otherwise ignore SIGTERM until Docker kills it.
+  const stopping = new AbortController();
+  let polling = false;
+
   const worker = createWorker({
+    stopping: stopping.signal,
     api,
     client,
     publicKey,
@@ -223,6 +230,21 @@ async function main() {
     retrievalRetryBudgetS,
     connectivityCheckUrl,
     internetCheckUrl,
+  });
+
+  handleStopSignals(stopping, (signal) => {
+    // Still starting up: there is nothing to finish.
+    if (!polling) {
+      console.log(`[reexecutor-agent] ${signal} received, stopped`);
+      process.exit(0);
+    }
+    const busy = worker.inProgress();
+    console.log(
+      `[reexecutor-agent] ${signal} received, stopping` +
+        (busy.length ? `; waiting up to ${SHUTDOWN_GRACE_MS / 1000}s for submission #${busy.join(", #")}` : "")
+    );
+    // No more heartbeats, so the backend stops handing this worker seats.
+    worker.stop();
   });
 
   console.log(`[reexecutor-agent] starting as ${publicKey}`);
@@ -252,23 +274,33 @@ async function main() {
     console.warn("[reexecutor-agent] not approved as a voter — on a deployment with the allow-list on, no work is assigned until the admin approves this account");
   }
 
-  if (once) {
-    await worker.pollOnce();
-    return;
-  }
+  polling = true;
   // A replay can run for minutes; the assignment poll cannot, so liveness
   // is reported on its own timer. A backend that predates the endpoint
   // answers 404 and the poll keeps the worker online as before.
-  worker.startHeartbeat();
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
-    try {
-      await worker.pollOnce();
-    } catch (err) {
+  if (!once) worker.startHeartbeat();
+  const finished = await runUntilStopped({
+    pollOnce: () => worker.pollOnce(),
+    pollMs,
+    stopping: stopping.signal,
+    once,
+    onPollError: (err) => {
+      if (once) throw err;
       console.error(`${tag} poll failed, will retry:`, (err as Error).message);
-    }
-    await new Promise((r) => setTimeout(r, pollMs));
+    },
+  });
+  if (!stopping.signal.aborted) return;
+  worker.stop();
+  if (!finished) {
+    const busy = worker.inProgress();
+    console.warn(
+      `[reexecutor-agent] not finished after ${SHUTDOWN_GRACE_MS / 1000}s, abandoning ` +
+        (busy.length ? `submission #${busy.join(", #")} (a vote already sent may still land)` : "the poll in progress")
+    );
   }
+  console.log("[reexecutor-agent] stopped");
+  // Explicit: abandoned work would otherwise keep the process alive.
+  process.exit(0);
 }
 
 const isMain =

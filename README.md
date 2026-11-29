@@ -227,7 +227,7 @@ does not appear in `docker inspect`, process arguments, or Compose files:
 ```bash
 umask 077 && printf '%s\n' 'S...' > rex.secret
 
-docker run -d --name verity-rex --restart unless-stopped \
+docker run -d --name verity-rex --restart unless-stopped --stop-timeout 30 \
   -e BACKEND_URL=https://<verity-backend> -e ESCROW_GATE_CONTRACT_ID=C... \
   -e REEXECUTOR_SECRET_KEY_FILE=/run/secrets/rex -v $PWD/rex.secret:/run/secrets/rex:ro \
   ghcr.io/devqwinb/verity-reexecutor:<version>
@@ -244,6 +244,7 @@ services:
   verity-rex:
     image: ghcr.io/devqwinb/verity-reexecutor:<version>
     restart: unless-stopped
+    stop_grace_period: 30s
     environment:
       BACKEND_URL: https://<verity-backend>
       ESCROW_GATE_CONTRACT_ID: C...
@@ -251,6 +252,16 @@ services:
     volumes:
       - ./rex.secret:/run/secrets/rex:ro
 ```
+
+### Stopping the worker
+
+On the first `SIGTERM` or `SIGINT` (`docker stop`, `docker compose down`, Ctrl-C) the worker
+starts no new assignment, stops its heartbeat, gives the assignment in progress up to 25 s to
+finish, including its vote, and exits with code `0`. The log names any submission it had to
+abandon; it is picked up again after a restart. A second signal exits at once with code `130`
+(a repeat within half a second is ignored, since `pnpm start` forwards Ctrl-C a second time).
+Allow more than 25 s for the container to stop: `docker-compose.yml` sets
+`stop_grace_period: 30s`, and with `docker run` pass `--stop-timeout 30` (as above).
 
 ### Environment variables
 

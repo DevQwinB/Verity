@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "tsc && node -e \"require('node:fs').copyFileSync('src/sandbox/replay-worker.mjs', 'dist/sandbox/replay-worker.mjs')\"",
-    "start": "tsx src/index.ts",
-    "once": "tsx src/index.ts --once",
+    "start": "node --import tsx src/index.ts",
+    "once": "node --import tsx src/index.ts --once",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
