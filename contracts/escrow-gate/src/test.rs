@@ -1,8 +1,9 @@
 #![cfg(test)]
 
 use crate::events::{
-    ChallengeOpened, ChallengeResolved, Finalized, ReexecutorApprovalChanged, ReexecutorRegistered,
-    ReexecutorStakeWithdrawn, ReplayAttested, Slashed, SubmissionCreated,
+    AttestationLockReleased, BondSettled, ChallengeOpened, ChallengeResolved, ConfigUpdated,
+    Finalized, ReexecutorApprovalChanged, ReexecutorRegistered, ReexecutorStakeWithdrawn,
+    ReplayAttested, Slashed, SubmissionCreated,
 };
 use crate::{EscrowGate, EscrowGateClient};
 use soroban_sdk::{
@@ -4115,8 +4116,14 @@ fn slash_publishes_slashed_with_the_real_amount() {
         &e,
         &w.client.address,
         "slashed",
-        Slashed { submission_id: id, reexecutor: wrong, amount: 60 * XLM }
-            .to_xdr(&e, &w.client.address),
+        Slashed {
+            submission_id: id,
+            reexecutor: wrong,
+            amount: 60 * XLM,
+            to_challenger: 0,
+            to_treasury: 60 * XLM,
+        }
+        .to_xdr(&e, &w.client.address),
     );
 }
 
@@ -4133,6 +4140,199 @@ fn a_repeat_finalize_publishes_no_second_event() {
     // The test host reports the events of the last invocation only, and the
     // repeat call is a pure read.
     assert!(gate_events(&e, &w.client.address).is_empty());
+}
+
+// ---- config, unlock and payout events ----
+
+#[test]
+fn constructor_publishes_config_updated() {
+    let e = Env::default();
+    let w = setup(&e);
+    // setup() makes no call after the constructor.
+    assert_published(
+        &e,
+        &w.client.address,
+        "config_updated",
+        ConfigUpdated { config: default_config() }.to_xdr(&e, &w.client.address),
+    );
+}
+
+#[test]
+fn update_config_publishes_the_new_config() {
+    let e = Env::default();
+    let w = setup(&e);
+    let config = ConfigRecord {
+        min_stake_floor: 800 * XLM,
+        voter_reward_bps: 500,
+        reexecutor_allowlist: true,
+        ..default_config()
+    };
+    w.client.update_config(&w.admin, &config);
+    assert_published(
+        &e,
+        &w.client.address,
+        "config_updated",
+        ConfigUpdated { config }.to_xdr(&e, &w.client.address),
+    );
+}
+
+#[test]
+fn release_attestation_lock_publishes_the_remaining_open_attestations() {
+    let e = Env::default();
+    let w = setup(&e);
+    let agent = Address::generate(&e);
+    let first = submit_default(&w, &agent);
+    let second = submit_default(&w, &agent);
+    let rex = Address::generate(&e);
+    register_rex(&w, &rex);
+    let hash = BytesN::from_array(&e, &[3u8; 32]);
+    w.client.attest_replay(&rex, &first, &hash, &true);
+    w.client.attest_replay(&rex, &second, &hash, &true);
+    e.ledger().set_timestamp(e.ledger().timestamp() + 3601);
+    w.client.finalize(&first);
+    w.client.finalize(&second);
+
+    for (id, open) in [(first, 1u32), (second, 0u32)] {
+        w.client.release_attestation_lock(&id, &rex);
+        assert_published(
+            &e,
+            &w.client.address,
+            "attestation_lock_released",
+            AttestationLockReleased {
+                submission_id: id,
+                reexecutor: rex.clone(),
+                open_attestations: open,
+            }
+            .to_xdr(&e, &w.client.address),
+        );
+    }
+}
+
+/// Must be called straight after the call that settled `id`: the environment
+/// only keeps the events of the last contract call.
+fn assert_bond_settled(w: &World, id: u64, to_agent: i128, to_challenger: i128, to_treasury: i128) {
+    assert_published(
+        &w.e,
+        &w.client.address,
+        "bond_settled",
+        BondSettled { submission_id: id, to_agent, to_challenger, to_treasury }
+            .to_xdr(&w.e, &w.client.address),
+    );
+}
+
+fn vote_all(w: &World, id: u64, matched: bool) -> [Address; 3] {
+    let voters = [(); 3].map(|_| Address::generate(&w.e));
+    let hash = BytesN::from_array(&w.e, &[if matched { 3u8 } else { 9u8 }; 32]);
+    for r in &voters {
+        register_rex(w, r);
+        w.client.attest_replay(r, &id, &hash, &matched);
+    }
+    voters
+}
+
+fn challenge(w: &World, id: u64) {
+    let challenger = Address::generate(&w.e);
+    fund(w, &challenger, 50 * XLM);
+    w.client.open_challenge(&challenger, &id, &(50 * XLM));
+}
+
+#[test]
+fn a_verified_finalize_publishes_bond_settled_once() {
+    let e = Env::default();
+    let w = setup(&e);
+    let id = submit_default(&w, &Address::generate(&e));
+    e.ledger().set_timestamp(3601);
+    assert_eq!(w.client.finalize(&id), Verdict::Verified);
+    assert_bond_settled(&w, id, 50 * XLM, 0, 0);
+
+    // Finalizing again moves nothing and publishes nothing.
+    w.client.finalize(&id);
+    assert!(gate_events(&e, &w.client.address).is_empty());
+}
+
+#[test]
+fn bond_settled_leaves_the_voter_reward_out_of_a_rejected_challenge_payout() {
+    let e = Env::default();
+    let w = setup_with(&e, ConfigRecord { voter_reward_bps: 1000, ..default_config() });
+    let id = submit_default(&w, &Address::generate(&e));
+    challenge(&w, id);
+    vote_all(&w, id, true);
+    w.client.resolve_challenge(&id, &ResolutionMethod::ReexecutionConsensus);
+    // The agent's 50 plus the forfeited 50, less the voters' 5.
+    assert_bond_settled(&w, id, 95 * XLM, 0, 0);
+}
+
+#[test]
+fn a_slash_with_an_upheld_challenge_publishes_both_shares() {
+    let e = Env::default();
+    let w = setup(&e);
+    let id = submit_default(&w, &Address::generate(&e));
+    challenge(&w, id);
+    vote_all(&w, id, false);
+    assert_eq!(
+        w.client.resolve_challenge(&id, &ResolutionMethod::ReexecutionConsensus),
+        Verdict::Slashed
+    );
+    // The challenger's 50 back plus 20% of the agent's 50; the rest is forfeit.
+    assert_bond_settled(&w, id, 0, 60 * XLM, 40 * XLM);
+}
+
+#[test]
+fn a_slash_without_a_challenge_publishes_the_treasury_share_after_voter_rewards() {
+    let e = Env::default();
+    let w = setup_with(&e, ConfigRecord { voter_reward_bps: 1000, ..default_config() });
+    let id = submit_default(&w, &Address::generate(&e));
+    vote_all(&w, id, false);
+    assert_eq!(w.client.finalize(&id), Verdict::Slashed);
+    assert_bond_settled(&w, id, 0, 0, 45 * XLM);
+}
+
+#[test]
+fn an_expired_challenge_publishes_both_bonds_returned() {
+    let e = Env::default();
+    let w = setup(&e);
+    let id = submit_default(&w, &Address::generate(&e));
+    challenge(&w, id);
+    e.ledger().set_timestamp(3601);
+    assert_eq!(w.client.finalize(&id), Verdict::ExpiredUnverified);
+    assert_bond_settled(&w, id, 50 * XLM, 50 * XLM, 0);
+}
+
+#[test]
+fn slashed_publishes_the_challenger_and_treasury_shares_of_a_stake_slash() {
+    let e = Env::default();
+    let w = setup_with(&e, ConfigRecord { voter_reward_bps: 1000, ..default_config() });
+    let id = submit_default(&w, &Address::generate(&e));
+    challenge(&w, id);
+    let wrong = Address::generate(&e);
+    register_rex(&w, &wrong);
+    w.client.attest_replay(&wrong, &id, &BytesN::from_array(&e, &[3u8; 32]), &true);
+    for _ in 0..3 {
+        let r = Address::generate(&e);
+        fund(&w, &r, 2000 * XLM);
+        w.client.register_reexecutor(&r, &(2000 * XLM));
+        w.client.attest_replay(&r, &id, &BytesN::from_array(&e, &[9u8; 32]), &false);
+    }
+    assert_eq!(
+        w.client.resolve_challenge(&id, &ResolutionMethod::ReexecutionConsensus),
+        Verdict::Slashed
+    );
+
+    assert_eq!(w.client.slash(&wrong, &id), 60 * XLM);
+    // 20% of 60 to the challenger, 10% to the winning voters, the rest forfeit.
+    assert_published(
+        &e,
+        &w.client.address,
+        "slashed",
+        Slashed {
+            submission_id: id,
+            reexecutor: wrong,
+            amount: 60 * XLM,
+            to_challenger: 12 * XLM,
+            to_treasury: 42 * XLM,
+        }
+        .to_xdr(&e, &w.client.address),
+    );
 }
 
 #[test]
@@ -4171,8 +4371,16 @@ fn releasing_a_correct_voters_lock_publishes_no_slash() {
     assert_eq!(w.client.finalize(&id), Verdict::Verified);
 
     w.client.release_attestation_lock(&id, &right1);
-    // A vote the verdict agreed with is never slashed, and releasing its
-    // lock publishes nothing else either.
-    assert!(gate_events(&e, &w.client.address).is_empty());
+    // A vote the verdict agreed with is never slashed, so releasing its lock
+    // publishes the unlock event and nothing else.
+    assert_eq!(
+        gate_events(&e, &w.client.address),
+        std::vec![AttestationLockReleased {
+            submission_id: id,
+            reexecutor: right1.clone(),
+            open_attestations: 0,
+        }
+        .to_xdr(&e, &w.client.address)]
+    );
     assert_eq!(w.client.reexecutor_info(&right1).unwrap().stake_amount, 600 * XLM);
 }

@@ -43,7 +43,7 @@ chain wins, and the backend should reconcile to it.
 | `common` | Shared types (`SubmissionRecord`, `ConfigRecord`, `Verdict`, `Resolution`, `ResolutionMethod`, `TaskType`, …) and the single `Error` enum. |
 | `escrow-gate` | The core. Holds bonds and stakes, records submissions, replay votes and challenges, and computes verdicts. Entrypoints: `submit`, `register_reexecutor`, `withdraw_stake`, `attest_replay`, `release_attestation_lock`, `open_challenge`, `resolve_challenge`, `finalize`, `slash`, admin `update_config` / `set_reexecutor_approved` / `propose_admin` / `set_treasury`, `accept_admin` for a proposed admin, and getters. Forfeited bonds and slashed stake are paid to a treasury address, which starts as the admin. |
 | `zk-verifier-registry` | Deployed **empty** as the Phase 2 anchor. `escrow-gate` rejects the ZK resolution method outright, so nothing can report a ZK-verified result. Its admin role moves with the same `propose_admin` / `accept_admin` pair. |
-| `example-marketplace-escrow` | Reference integration only. Not deployed. |
+| `example-marketplace-escrow` | Reference escrow integration; no real external marketplace is integrated. `scripts/deploy_testnet.sh` deploys it alongside `escrow-gate`, and `escrow-honest` / `escrow-dishonest` in `backend/src/smoke/run.ts` exercise a payout and a refund. Binds submissions via `escrow_ref` encoded as a 32-byte value with the big-endian `u64` escrow ID in the final 8 bytes (`bytes[24..32]`). |
 
 Rules that hold in the contract and must keep holding (PRD §8; the proptest
 model in `escrow-gate/src/test/proptest_model.rs` covers consensus):
@@ -249,7 +249,8 @@ These are stated in the README; they shape what is safe to change.
 - One backend instance runs the indexer and keeper. Do not add a second with
   workers on.
 - Artifacts live on the backend's local disk.
-- Webhooks are delivered once with no retry.
+- Webhook delivery gives up after 8 attempts (about two hours of exponential
+  backoff); there is no delivery-history API.
 - Assignment is uniform, not stake-weighted, and only picks online workers.
 - Only `deterministic` and `retrieval` tasks are accepted. `submit()` rejects
   `unverifiable` with `InvalidTaskType`: Phase 1 has no verification path for

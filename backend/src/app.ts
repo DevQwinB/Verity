@@ -7,7 +7,7 @@ import { sql } from "kysely";
 import { ZodError } from "zod";
 import { env } from "./config/env.js";
 import { db } from "./db.js";
-import { server } from "./chain/rpc.js";
+import { checkNetwork, server } from "./chain/rpc.js";
 import { contractErrorName } from "./chain/actions.js";
 import { HttpError } from "./http-error.js";
 import { authPlugin } from "./auth/plugin.js";
@@ -43,9 +43,17 @@ type Readiness = { code: number; body: unknown };
 async function computeReadiness(): Promise<Readiness> {
   const database = await check(() => sql`select 1`.execute(db));
   let latestLedger: number | null = null;
-  const rpc = await check(async () => {
-    latestLedger = (await server.getLatestLedger()).sequence;
-  });
+  // `network` is false for an RPC that serves another network, and also for one
+  // that cannot say which it serves.
+  const [rpc, network] = await Promise.all([
+    check(async () => {
+      latestLedger = (await server.getLatestLedger()).sequence;
+    }),
+    check(async () => {
+      const problem = checkNetwork(env.NETWORK_PASSPHRASE, (await server.getNetwork()).passphrase);
+      if (problem) throw new Error(problem);
+    }),
+  ]);
   let indexerLag: number | null = null;
   if (database && latestLedger !== null) {
     const cursor = await db
@@ -57,7 +65,7 @@ async function computeReadiness(): Promise<Readiness> {
     if (cursor) indexerLag = Math.max(0, latestLedger - Number(cursor.last_ledger));
   }
   const indexer = indexerLag === null || indexerLag <= MAX_INDEXER_LAG_LEDGERS;
-  const ok = database && rpc && indexer;
+  const ok = database && rpc && network && indexer;
   return {
     code: ok ? 200 : 503,
     body: {
@@ -66,7 +74,7 @@ async function computeReadiness(): Promise<Readiness> {
       network_passphrase: env.NETWORK_PASSPHRASE,
       escrow_gate_contract_id: env.ESCROW_GATE_CONTRACT_ID,
       workers: env.RUN_WORKERS,
-      checks: { database, rpc, indexer, indexer_lag_ledgers: indexerLag },
+      checks: { database, rpc, network, indexer, indexer_lag_ledgers: indexerLag },
     },
   };
 }

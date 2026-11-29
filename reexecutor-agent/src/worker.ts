@@ -11,6 +11,7 @@ import {
   decideRetrievalTargetUnreachable,
   defaultInternetCheckUrl,
   hasConnectivity,
+  RetrievalHostError,
   RetrievalTransientError,
   runRetrieval,
   type ConnectivityResult,
@@ -257,6 +258,9 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
       try {
         return await retrieve(spec);
       } catch (err) {
+        // No route from this host to the target's address family: our
+        // limitation, like a ReplayInfrastructureError. Nothing is voted.
+        if (err instanceof RetrievalHostError) throw err;
         const message = (err as Error).message;
         if (!(err instanceof RetrievalTransientError)) return noOutput(`retrieval failed: ${message}`);
 
