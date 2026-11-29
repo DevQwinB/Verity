@@ -42,24 +42,51 @@ export const RETRIEVAL_USER_AGENT = "Verity-Reexecutor/1 (+https://github.com/De
  */
 export class RetrievalTransientError extends Error {}
 
-interface PinnedTarget {
-  url: URL;
+/**
+ * This host has no route to any of the target's checked addresses (an
+ * IPv6-only target on an IPv4-only host, the Docker default). That says
+ * nothing about the target, so the caller must not vote.
+ */
+export class RetrievalHostError extends Error {}
+
+/** The host cannot reach this address family at all. */
+const NO_ROUTE_CODES = new Set(["ENETUNREACH", "EADDRNOTAVAIL"]);
+/** No connection was established, so another checked address may still answer. */
+const CONNECT_FAILURE_CODES = new Set([...NO_ROUTE_CODES, "ECONNREFUSED", "EHOSTUNREACH", "ETIMEDOUT"]);
+
+export function isNoRouteError(err: unknown): boolean {
+  return NO_ROUTE_CODES.has((err as NodeJS.ErrnoException | undefined)?.code ?? "");
+}
+
+export interface PinnedAddress {
   address: string;
   family: 4 | 6;
+}
+
+interface PinnedTarget {
+  url: URL;
+  /** The first checked address. */
+  address: string;
+  family: 4 | 6;
+  /** Every checked address, in the order they are tried. */
+  addresses?: PinnedAddress[];
 }
 
 /** A retrieval spec is attacker-controlled input: without this, any agent
  * could point re-executors at their operator's internal network (cloud
  * metadata endpoints, localhost admin ports) and read the result back.
  *
- * Returns the one address that was checked. The request is then made to
- * exactly that address, so the name cannot resolve somewhere else between
- * the check and the connection.
+ * Returns every checked address, IPv4 first. The request is then made only to
+ * those addresses, so the name cannot resolve somewhere else between the check
+ * and the connection.
  *
  * allowPrivate skips only the non-public-address refusal, for URLs that come
  * from the operator's own configuration. It defaults to false so a caller
  * that forgets it fails closed. */
-export async function resolvePublicTarget(raw: string, opts: { allowPrivate: boolean } = { allowPrivate: false }): Promise<PinnedTarget> {
+export async function resolvePublicTarget(
+  raw: string,
+  opts: { allowPrivate: boolean } = { allowPrivate: false }
+): Promise<PinnedTarget & { addresses: PinnedAddress[] }> {
   let url: URL;
   try {
     url = new URL(raw);
@@ -89,14 +116,28 @@ export async function resolvePublicTarget(raw: string, opts: { allowPrivate: boo
     throw new Error(`retrieval target ${host} resolves to a non-public address`);
   }
   // IPv4 first: plenty of hosts have no IPv6 route.
-  const chosen = addresses.find((a) => a.family === 4) ?? addresses[0];
-  return { url, address: chosen.address, family: chosen.family === 6 ? 6 : 4 };
+  const checked: PinnedAddress[] = [
+    ...addresses.filter((a) => a.family !== 6),
+    ...addresses.filter((a) => a.family === 6),
+  ].map((a) => ({ address: a.address, family: a.family === 6 ? 6 : 4 }));
+  return { url, ...checked[0], addresses: checked };
 }
 
-/** One GET to the pinned address, never following redirects. Resolves with
- * any HTTP response; rejects with RetrievalTransientError when no response
- * could be obtained. */
-export function getPinned(target: PinnedTarget, totalTimeoutMs = TOTAL_TIMEOUT_MS): Promise<{ status: number; body: string }> {
+/** The connection to one address was never established. */
+class ConnectFailure extends Error {
+  constructor(
+    readonly transient: Error,
+    readonly code: string | undefined
+  ) {
+    super(transient.message);
+  }
+}
+
+function requestAddress(
+  target: PinnedTarget,
+  connectTimeoutMs: number,
+  totalTimeoutMs: number
+): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const transport = target.url.protocol === "https:" ? https : http;
     const req = transport.get(
@@ -107,15 +148,22 @@ export function getPinned(target: PinnedTarget, totalTimeoutMs = TOTAL_TIMEOUT_M
           "user-agent": RETRIEVAL_USER_AGENT,
         },
         timeout: TIMEOUT_MS,
+        // Never a pooled socket: it may lead to a different address than this one.
+        agent: false,
         // Connect to the address that was vetted, whatever DNS says now.
+        // Answered on a later turn: a connect that fails at once (ENETUNREACH)
+        // would otherwise emit "error" on the socket before the request is
+        // listening to it, and crash the process.
         lookup: (_hostname, options, callback) => {
-          if (typeof options === "object" && options.all) {
-            (callback as (err: null, addresses: Array<{ address: string; family: number }>) => void)(null, [
-              { address: target.address, family: target.family },
-            ]);
-          } else {
-            (callback as (err: null, address: string, family: number) => void)(null, target.address, target.family);
-          }
+          setImmediate(() => {
+            if (typeof options === "object" && options.all) {
+              (callback as (err: null, addresses: Array<{ address: string; family: number }>) => void)(null, [
+                { address: target.address, family: target.family },
+              ]);
+            } else {
+              (callback as (err: null, address: string, family: number) => void)(null, target.address, target.family);
+            }
+          });
         },
       },
       (res) => {
@@ -182,16 +230,69 @@ export function getPinned(target: PinnedTarget, totalTimeoutMs = TOTAL_TIMEOUT_M
         });
       }
     );
-    req.on("timeout", () => req.destroy(new RetrievalTransientError(`no response within ${TIMEOUT_MS / 1000}s`)));
-    const deadline = setTimeout(
-      () => req.destroy(new RetrievalTransientError(`not finished within ${totalTimeoutMs / 1000}s`)),
-      totalTimeoutMs
+    let connected = false;
+    let connectTimedOut = false;
+    const giveUp = (why: string) => {
+      connectTimedOut ||= !connected;
+      req.destroy(new RetrievalTransientError(why));
+    };
+    // Only when it is the tighter limit; otherwise the overall deadline covers it.
+    const connectDeadline =
+      connectTimeoutMs < totalTimeoutMs ? setTimeout(() => giveUp("connect timed out"), connectTimeoutMs) : undefined;
+    req.on("socket", (socket) =>
+      socket.once("connect", () => {
+        connected = true;
+        clearTimeout(connectDeadline);
+      })
     );
-    req.on("close", () => clearTimeout(deadline));
-    req.on("error", (err) =>
-      reject(err instanceof RetrievalTransientError ? err : new RetrievalTransientError(`request failed: ${err.message}`))
-    );
+    req.on("timeout", () => giveUp(`no response within ${TIMEOUT_MS / 1000}s`));
+    const deadline = setTimeout(() => giveUp(`not finished within ${totalTimeoutMs / 1000}s`), totalTimeoutMs);
+    req.on("close", () => {
+      clearTimeout(deadline);
+      clearTimeout(connectDeadline);
+    });
+    req.on("error", (err: NodeJS.ErrnoException) => {
+      const transient =
+        err instanceof RetrievalTransientError ? err : new RetrievalTransientError(`request failed: ${err.message}`);
+      const neverConnected = !connected && (connectTimedOut || CONNECT_FAILURE_CODES.has(err.code ?? ""));
+      reject(neverConnected ? new ConnectFailure(transient, err.code) : transient);
+    });
   });
+}
+
+
+
+/** One GET, never following redirects, to the first checked address that
+ * accepts a connection. Only a failure to connect moves on to the next one:
+ * once connected, whatever happens is final. Resolves with any HTTP response
+ * and the address that gave it. Rejects with RetrievalHostError when this host
+ * had no route to any address, and with RetrievalTransientError when no
+ * response could otherwise be obtained. */
+export async function getPinned(
+  target: PinnedTarget,
+  totalTimeoutMs = TOTAL_TIMEOUT_MS
+): Promise<{ status: number; body: string; address: string }> {
+  const addresses = target.addresses ?? [{ address: target.address, family: target.family }];
+  const end = Date.now() + totalTimeoutMs;
+  const failures: ConnectFailure[] = [];
+  for (const [i, { address, family }] of addresses.entries()) {
+    const remaining = end - Date.now();
+    if (remaining <= 0) break;
+    // Shared out so that a few silent addresses cannot use up the whole
+    // deadline before the others are tried.
+    const connectTimeoutMs = Math.min(TIMEOUT_MS, Math.ceil(remaining / (addresses.length - i)));
+    try {
+      const res = await requestAddress({ url: target.url, address, family }, connectTimeoutMs, remaining);
+      return { ...res, address };
+    } catch (err) {
+      if (!(err instanceof ConnectFailure)) throw err;
+      failures.push(err);
+    }
+  }
+  if (failures.length === addresses.length && failures.every(isNoRouteError)) {
+    throw new RetrievalHostError(`this host has no route to the target: ${failures.map((f) => f.message).join("; ")}`);
+  }
+  throw failures.at(-1)?.transient ?? new RetrievalTransientError(`not finished within ${totalTimeoutMs / 1000}s`);
 }
 
 const CANONICAL_ARRAY_INDEX = /^(0|[1-9]\d*)$/;
@@ -239,7 +340,8 @@ export function isInconclusiveStatus(status: number): boolean {
  * private target, redirect, definitive 4xx like 404/410, oversize, pointer
  * that does not resolve), and a RetrievalTransientError for one that is
  * inconclusive (unresolvable host, target unreachable, >= 500, 408, 429, 401,
- * 403, 451).
+ * 403, 451). Throws RetrievalHostError, which must never become a vote, when
+ * this host has no route to any of the target's addresses.
  * After the retry budget a still-failing target is voted as a mismatch.
  */
 export async function runRetrieval(spec: RetrievalSpec): Promise<{ outputHash: string; output: unknown; engine: string }> {
@@ -292,8 +394,8 @@ export interface ConnectivityResult {
 export async function hasConnectivity(controlUrl: string): Promise<ConnectivityResult> {
   try {
     const target = await resolvePublicTarget(controlUrl, { allowPrivate: true });
-    await getPinned(target);
-    return { reachable: true, public: !isPrivateAddress(target.address) };
+    const { address } = await getPinned(target);
+    return { reachable: true, public: !isPrivateAddress(address) };
   } catch {
     return { reachable: false, public: false };
   }
