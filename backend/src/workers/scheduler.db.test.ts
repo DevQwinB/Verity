@@ -2,10 +2,11 @@ import "../test/env-setup.js";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { dbTests, reset, setupTestDb, teardownTestDb } from "../test/db-harness.js";
-import { insertMarketplace, insertReexecutor, insertSubmission } from "../test/db-fixtures.js";
+import { insertMarketplace, insertReexecutor, insertSubmission, subscribe } from "../test/db-fixtures.js";
 import { db } from "../db.js";
 import { env } from "../config/env.js";
 import { recordTerminalVerdict } from "../modules/submissions/verdict.js";
+import type { EnqueuedWebhook } from "../modules/webhooks/dispatcher.js";
 import { purgeDraftsOnce, schedulerChain, settleOnce } from "./scheduler.js";
 
 before(async () => {
@@ -24,17 +25,19 @@ beforeEach(async () => {
 
 test("recordTerminalVerdict from two concurrent callers dispatches one webhook", dbTests, async () => {
   const sub = await insertSubmission(marketplaceId);
-  const dispatched: string[] = [];
-  const dispatchWebhook = async (_marketplace: string, eventType: string) => {
-    dispatched.push(eventType);
+  await subscribe(marketplaceId, ["submission.verified"]);
+  const sent: string[] = [];
+  const attemptDelivery = async ({ delivery }: EnqueuedWebhook) => {
+    sent.push(delivery.event_type);
   };
 
   await Promise.all([
-    recordTerminalVerdict(sub.id, "verified", "tx_1", undefined, { dispatchWebhook }),
-    recordTerminalVerdict(sub.id, "verified", "tx_2", undefined, { dispatchWebhook }),
+    recordTerminalVerdict(sub.id, "verified", "tx_1", undefined, { attemptDelivery }),
+    recordTerminalVerdict(sub.id, "verified", "tx_2", undefined, { attemptDelivery }),
   ]);
 
-  assert.deepEqual(dispatched, ["submission.verified"]);
+  assert.deepEqual(sent, ["submission.verified"]);
+  assert.equal((await db.selectFrom("webhook_delivery").select("id").execute()).length, 1);
 });
 
 test("settleOnce does not stamp settled_at before votes are indexed within the grace period", dbTests, async () => {

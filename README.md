@@ -68,6 +68,7 @@ and `backend/src/chain/canonical.ts`.
 |---|---|
 | `contracts/` | Soroban contracts: `escrow-gate`, `zk-verifier-registry`, `example-marketplace-escrow` (reference only, not deployed), shared `common` types |
 | `backend/` | Fastify API, SEP-10 auth, chain indexer, keeper/scheduler |
+| `packages/sdk/` | `@verity/sdk`, the TypeScript library for integrators ([TypeScript SDK](#typescript-sdk)) |
 | `reexecutor-agent/` | Worker that replays assignments and attests on-chain with its own key |
 | `frontend/` | Next.js dashboard (Freighter wallet) |
 | `db/` | Kysely schema, migrations, embedded Postgres for Docker-free dev |
@@ -442,6 +443,32 @@ The example accepts any token contract. A marketplace that promises payment in a
 particular asset should check `token` against the assets it supports, and a payee
 should check it before taking the work.
 
+## TypeScript SDK
+
+`packages/sdk` (`@verity/sdk`) wraps the flow below for integrators:
+`VerityClient` (SEP-10 login, artifact upload, build, sign and relay, waiting
+for the verdict and the attestation), `verifyAttestation`, `verifyWebhook`,
+`canonicalJson` and `canonicalHash`. It is part of this workspace and is not
+published to npm:
+
+```bash
+pnpm --filter @verity/sdk build
+```
+
+Before signing, the client checks that a login challenge cannot be executed and
+that a submission transaction is the `submit()` call you asked for. Pass
+`networkPassphrase` and `escrowGateContractId` from your deployment record so
+the API does not choose them, and give `verifyAttestation` a signer you got the
+same way.
+
+With `pnpm dev` running, this submits deterministic work with a funded testnet
+account, waits for the verdict and verifies the attestation. It sends a real
+testnet transaction and locks a real bond:
+
+```bash
+AGENT_SECRET_KEY=S... pnpm --filter @verity/sdk exec tsx examples/submit.ts
+```
+
 ## API
 
 SEP-10 JWT auth (`GET /auth?account=G…`, sign, `POST /auth`). Every
@@ -453,7 +480,7 @@ call it was built for.
 | Endpoint | Auth | Purpose |
 |---|---|---|
 | `GET /auth?account=G…` | — | SEP-10 challenge: `{ transaction, network_passphrase }` |
-| `POST /auth` | — | signed challenge in, `{ token }` out (400 `{ error }` on failure) |
+| `POST /auth` | — | signed challenge in, `{ token }` out (400 `{ error }` on failure, 503 if the account cannot be read from the RPC) |
 | `GET /health`, `/health/live` | — | readiness (DB, RPC, indexer) / liveness |
 | `GET /v1/config` | — | the contract's live rules |
 | `POST /v1/artifacts` | Bearer | upload a content-addressed artifact |
@@ -475,7 +502,7 @@ call it was built for.
 | `GET /v1/challenges` | — | |
 | `GET /v1/taxonomy` | — | |
 | `GET /v1/reports/verification-rates` | — | |
-| `POST /v1/marketplaces` | Bearer | |
+| `POST /v1/marketplaces` | Bearer | 201 on creation, 200 on rename; 400 for a name that is blank after trimming or over 100 characters |
 | `POST /v1/marketplaces/:id/webhooks` | Bearer | 400 for an unknown event name; 403 for another account's marketplace |
 | `GET /v1/marketplaces/:id/webhooks` | Bearer | your subscriptions, without `secret`; 403 for another account's marketplace |
 | `PATCH /v1/marketplaces/:id/webhooks/:webhookId` | Bearer | `{"active": boolean}`; 403 for another account's marketplace, 404 for an unknown webhook |
@@ -485,10 +512,21 @@ call it was built for.
 
 `GET /auth?account=G…` returns a SEP-10 challenge transaction (valid for
 300 seconds) plus `network_passphrase`; sign it and `POST /auth` with
-`{ transaction }` to get `{ token }`. Send `Authorization: Bearer <token>`
-on the routes marked above. The JWT lasts **1 hour** and carries the account
-as `sub`; a missing header is 401 `{ "error": "missing bearer token" }` and a
-bad or expired token 401 `{ "error": "invalid or expired token" }`.
+`{ transaction }` to get `{ token }`.
+
+For an account that exists on the ledger, the signatures on the challenge must
+add up to its medium threshold using its on-chain ed25519 signers (at least 1
+when the threshold is 0), so a revoked master key (weight 0) cannot sign in and
+a multisig account signs in with enough of its signers. An account that does
+not exist yet is verified against its own master key. Failing either is 400
+`{ error }`. If the Soroban RPC cannot be read, the answer is 503 `{ error }`
+and no token is issued.
+
+Send `Authorization: Bearer <token>`
+on the routes marked above. The JWT lasts
+**1 hour** and carries the account as `sub`; a missing header is 401
+`{ "error": "missing bearer token" }` and a bad or expired token 401
+`{ "error": "invalid or expired token" }`.
 `GET /.well-known/stellar.toml` advertises the auth endpoint and signing key.
 `GET /auth`, `POST /auth`, and `OPTIONS /auth` send `Access-Control-Allow-Origin: *`
 so browser wallets can complete SEP-10 directly from third-party origins.
@@ -567,7 +605,7 @@ Webhooks notify the marketplace associated with the account that submitted the
 work. `POST /v1/submissions` finds or creates this marketplace for the
 authenticated submitting Stellar account. Alternatively,
 `POST /v1/marketplaces` (bearer token; `{"name":"My marketplace"}`) creates
-or returns that account's marketplace.
+or renames that account's marketplace (1–100 characters, trimmed).
 
 Register a subscription with
 `POST /v1/marketplaces/:id/webhooks`, using a bearer token belonging to that
@@ -642,12 +680,16 @@ whose timestamp is outside a tolerance window (for example 5 minutes) to stop
 replays, and use the delivery id to deduplicate. A valid HMAC shows that a
 holder of the shared secret authenticated these bytes; it does not prove the
 verdict or other payload data is correct. Any holder of the secret can
-generate signatures. This minimal Node.js receiver verifies the
-header using a constant-time comparison:
+generate signatures.
+
+This minimal receiver uses `verifyWebhook` from the
+[TypeScript SDK](#typescript-sdk), which checks the headers, the timestamp and
+the signature before parsing. Save it inside `packages/sdk` (or in a workspace
+package that depends on `@verity/sdk`) after building the SDK:
 
 ```js
 import { createServer } from "node:http";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { verifyWebhook } from "@verity/sdk";
 
 const secret = process.env.VERITY_WEBHOOK_SECRET;
 if (!secret || secret.length < 8) throw new Error("Set VERITY_WEBHOOK_SECRET");
@@ -660,32 +702,22 @@ createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const rawBody = Buffer.concat(chunks);
-  const provided = req.headers["x-verity-signature"];
-  const timestamp = req.headers["x-verity-timestamp"];
-  const deliveryId = req.headers["x-verity-delivery"];
-  const age = Math.abs(Date.now() / 1000 - Number(timestamp));
-  if (typeof timestamp !== "string" || typeof deliveryId !== "string" || !(age <= 300)) {
+
+  let message;
+  try {
+    message = verifyWebhook({ rawBody, headers: req.headers, secret, toleranceS: 300 });
+  } catch {
     res.writeHead(401).end();
     return;
   }
-  const expected = createHmac("sha256", secret)
-    .update(`${timestamp}.${deliveryId}.`)
-    .update(rawBody)
-    .digest();
-
-  const valid = typeof provided === "string"
-    && /^[0-9a-f]{64}$/.test(provided)
-    && timingSafeEqual(Buffer.from(provided, "hex"), expected);
-  if (!valid) {
-    res.writeHead(401).end();
-    return;
-  }
-
-  const message = JSON.parse(rawBody.toString("utf8"));
-  console.log(message.event, message.data);
+  console.log(message.deliveryId, message.event, message.data);
   res.writeHead(204).end();
 }).listen(8080);
 ```
+
+Without the SDK, compare `x-verity-signature` in constant time with the
+HMAC-SHA256 of `${timestamp}.${deliveryId}.` followed by the raw body, and
+reject timestamps outside your tolerance.
 
 **URL rule: public addresses only.** Use a publicly reachable `http:` or
 `https:` receiver URL whose host resolves. At registration, an unresolvable
@@ -766,7 +798,9 @@ Verdicts are `verified`, `slashed` or `expired_unverified`.
 `payload.issued_at` is inside the signed bytes; the response-level
 `issued_at` is the database export time and is **not** signed.
 
-From the repository root after `pnpm install`, run this Node.js example.
+From the repository root after `pnpm install`, run this Node.js example. It
+uses `verifyAttestation` from the [TypeScript SDK](#typescript-sdk), so it
+builds the SDK and runs inside `packages/sdk`.
 Set `SUBMISSION_ID` to a real settled UUID. `API` defaults to the local
 backend; `DEPLOYMENT` selects the trusted deployment file (default `testnet`).
 If your keeper rotated, first verify its **new** G-address through a
@@ -779,60 +813,40 @@ not one supplied by an untrusted API. A valid signature alone does not
 prove that the attestation concerns the UUID or contract you requested.
 
 ```bash
+pnpm --filter @verity/sdk build
+cd packages/sdk
 SUBMISSION_ID=00000000-0000-0000-0000-000000000000 node --input-type=module <<'JS'
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-const require = createRequire(new URL("./backend/package.json", import.meta.url));
-const { Keypair } = require("@stellar/stellar-sdk");
+import { verifyAttestation } from "@verity/sdk";
 
 const API = process.env.API ?? "http://localhost:3001";
 const id = process.env.SUBMISSION_ID;
 if (!id) throw new Error("Set SUBMISSION_ID to a settled Verity submission UUID");
 const deployment = JSON.parse(readFileSync(
-  `deployments/${process.env.DEPLOYMENT ?? "testnet"}.json`, "utf8"
+  `../../deployments/${process.env.DEPLOYMENT ?? "testnet"}.json`, "utf8"
 ));
 const response = await fetch(`${API}/v1/submissions/${encodeURIComponent(id)}/attestation`);
 if (!response.ok) throw new Error(`Attestation HTTP ${response.status}: ${await response.text()}`);
 const att = await response.json();
-if (att.signature_algorithm !== "ed25519") throw new Error("Unexpected algorithm");
-const trustedSigner = process.env.TRUSTED_KEEPER_PUBLIC_KEY ?? deployment.keeper_public_key;
-if (!trustedSigner || att.signer !== trustedSigner)
-  throw new Error("Unexpected keeper signer");
-const key = Keypair.fromPublicKey(att.signer);
-const signature = Buffer.from(att.signature, "base64");
-// Mirror backend/src/chain/canonical.ts; compare before trusting att.payload.
-function canonicalJson(value) {
-  if (value === undefined) return "null";
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
-}
-if (typeof att.canonical !== "string" || canonicalJson(att.payload) !== att.canonical)
-  throw new Error("Attestation payload does not match signed canonical bytes");
-if (att.payload?.attestor?.stellar_account !== att.signer)
-  throw new Error("Attestation signer does not match attestor");
-const message = Buffer.from(att.canonical, "utf8");
-if (signature.length !== 64 || !key.verify(message, signature))
-  throw new Error("Invalid attestation signature");
-if (key.verify(Buffer.concat([message, Buffer.from(" ")]), signature))
-  throw new Error("Tampered canonical string unexpectedly verified");
-// Bind the authenticated bytes to this request and the selected deployment.
-if (att.payload?.schema !== "verity.attestation.v2")
-  throw new Error("Unexpected attestation schema");
-if (att.payload?.subject?.submission_id !== id)
-  throw new Error("Attestation does not belong to the requested submission");
-if (typeof deployment.network_passphrase !== "string" ||
-    !deployment.network_passphrase ||
-    att.payload.network_passphrase !== deployment.network_passphrase)
-  throw new Error("Attestation network does not match the trusted deployment");
-if (typeof deployment.escrow_gate_contract_id !== "string" ||
-    !deployment.escrow_gate_contract_id ||
-    att.payload.escrow_gate_contract_id !== deployment.escrow_gate_contract_id)
-  throw new Error("Attestation contract does not match the trusted deployment");
-console.log("Signature valid; signer, submission and deployment context verified");
+
+const payload = verifyAttestation(att, {
+  trustedSigner: process.env.TRUSTED_KEEPER_PUBLIC_KEY ?? deployment.keeper_public_key,
+  networkPassphrase: deployment.network_passphrase,
+  escrowGateContractId: deployment.escrow_gate_contract_id,
+  submissionId: id,
+});
+
+console.log("Signature valid; signer, submission and deployment context verified:", payload.claim?.verdict);
 JS
 ```
+
+Without the SDK, check all of the following. `signature_algorithm` is
+`ed25519`; `signer` equals your trusted key and
+`payload.attestor.stellar_account`; the canonical JSON of `payload` equals
+`canonical`; the signature verifies over the UTF-8 bytes of `canonical` with
+your trusted key; and `schema` is `verity.attestation.v2`, with
+`subject.submission_id`, `network_passphrase` and `escrow_gate_contract_id`
+matching the request and your deployment record.
 
 A valid signature shows that Verity's keeper key attested to these verdict
 record bytes; it is not a cryptographic proof of correctness. Check the
