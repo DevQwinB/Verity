@@ -29,7 +29,8 @@ Object.assign(process.env, {
   HOME_DOMAIN: "localhost",
 });
 
-const { parseGateCall, assertGateCall, assertSimulated, buildWithAccountCheck } = await import("./rpc.js");
+const { parseGateCall, assertGateCall, assertSimulated, buildWithAccountCheck, checkNetwork, assertRpcNetwork } =
+  await import("./rpc.js");
 const { contractErrorName } = await import("./actions.js");
 const { HttpError } = await import("../http-error.js");
 
@@ -59,6 +60,63 @@ function buildTx(
   }
   return builder.build();
 }
+
+describe("checkNetwork", () => {
+  it("returns null when expected and RPC network passphrases match", () => {
+    assert.equal(checkNetwork(Networks.TESTNET, Networks.TESTNET), null);
+    assert.equal(checkNetwork(Networks.PUBLIC, Networks.PUBLIC), null);
+  });
+
+  it("returns error string when network passphrases differ", () => {
+    const err = checkNetwork(Networks.TESTNET, Networks.PUBLIC);
+    assert.equal(
+      err,
+      `SOROBAN_RPC_URL serves "${Networks.PUBLIC}" but NETWORK_PASSPHRASE is "${Networks.TESTNET}"`
+    );
+  });
+});
+
+describe("assertRpcNetwork", () => {
+  const run = (read: () => Promise<string>, timeoutMs?: number) => {
+    const warnings: string[] = [];
+    const done = assertRpcNetwork({
+      read,
+      expected: Networks.TESTNET,
+      warn: (message) => warnings.push(message),
+      timeoutMs,
+    });
+    return { done, warnings };
+  };
+
+  it("stops startup with both passphrases when the RPC serves another network", async () => {
+    const { done, warnings } = run(async () => Networks.FUTURENET);
+    await assert.rejects(done, {
+      message: `SOROBAN_RPC_URL serves "${Networks.FUTURENET}" but NETWORK_PASSPHRASE is "${Networks.TESTNET}"`,
+    });
+    assert.deepEqual(warnings, []);
+  });
+
+  it("starts silently on the configured network", async () => {
+    const { done, warnings } = run(async () => Networks.TESTNET);
+    await done;
+    assert.deepEqual(warnings, []);
+  });
+
+  it("warns and starts when the RPC cannot be reached", async () => {
+    const { done, warnings } = run(async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    await done;
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /not verified: ECONNREFUSED/);
+  });
+
+  it("does not wait forever on an RPC that never answers", async () => {
+    const { done, warnings } = run(() => new Promise<string>(() => {}), 20);
+    await done;
+    assert.match(warnings[0], /no answer within 20 ms/);
+  });
+});
 
 describe("parseGateCall", () => {
   const source = Keypair.random();

@@ -5,6 +5,51 @@ import { contractErrorName } from "./actions.js";
 
 export const server = new rpc.Server(env.SOROBAN_RPC_URL);
 
+/**
+ * Validates that the Soroban RPC endpoint serves the expected network passphrase.
+ * Returns null if they match, or an error description string if they differ.
+ */
+export function checkNetwork(expectedPassphrase: string, rpcPassphrase: string): string | null {
+  if (expectedPassphrase !== rpcPassphrase) {
+    return `SOROBAN_RPC_URL serves "${rpcPassphrase}" but NETWORK_PASSPHRASE is "${expectedPassphrase}"`;
+  }
+  return null;
+}
+
+/**
+ * Run once at startup, before the API listens. An RPC serving another network
+ * stops the process. One that cannot be asked is not a disagreement: it is
+ * logged, the backend starts, and /health reports the RPC until it answers.
+ */
+export async function assertRpcNetwork(deps: {
+  read: () => Promise<string>;
+  expected: string;
+  warn: (message: string) => void;
+  timeoutMs?: number;
+}): Promise<void> {
+  const timeoutMs = deps.timeoutMs ?? 10_000;
+  let served: string;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    served = await Promise.race([
+      deps.read(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs);
+      }),
+    ]);
+  } catch (err) {
+    deps.warn(
+      "Could not reach SOROBAN_RPC_URL, so the network it serves is not verified: " +
+        `${err instanceof Error ? err.message : String(err)}`
+    );
+    return;
+  } finally {
+    clearTimeout(timer);
+  }
+  const problem = checkNetwork(deps.expected, served);
+  if (problem) throw new Error(problem);
+}
+
 export interface GateCall {
   /** Account that pays for and authorises the transaction. */
   source: string;
