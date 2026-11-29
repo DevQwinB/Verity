@@ -362,13 +362,17 @@ Deterministic tasks run in a sandboxed JavaScript runtime:
     private, loopback, link-local, multicast, documentation and reserved ranges — plus IPv6
     forms that wrap IPv4 addresses — are rejected, and the request connects directly to the
     validated IP.
-14. **Redirects and response codes.** Redirects are not followed; HTTP 3xx status codes
+14. **Redirects, response codes, and encodings.** Redirects are not followed; HTTP 3xx status codes
     are treated as a mismatch. Definitive 4xx statuses (for example 404 or 410) and other
     non-2xx responses are also mismatches. Statuses 401, 403, 408, 429, 451 and anything
     from 500 up, DNS failures, timeouts, and network errors are treated as transient: the worker retries for up to `min(RETRIEVAL_RETRY_BUDGET_S, challenge window / 2)`
     seconds (default `RETRIEVAL_RETRY_BUDGET_S` is 120 s), verifies its own network
     connectivity (via `CONNECTIVITY_CHECK_URL`, defaulting to `SOROBAN_RPC_URL`), and requires proof of public internet access (via `INTERNET_CHECK_URL`, defaulting to Horizon) if the connectivity probe resolves to a private address, only voting mismatch if public internet access is proven. Each HTTP request
-    times out after 10 s of silence or 30 s overall, and response bodies are capped at 1,000,000 bytes.
+    times out after 10 s of silence or 30 s overall, and response bodies are capped at 1,000,000 decompressed bytes.
+    On a 2xx response, `Content-Encoding: gzip`, `x-gzip`, `deflate` and `br` are decompressed, and
+    any other non-identity encoding, or a body that fails to decompress, is a mismatch. The status of a
+    non-2xx response decides on its own, whatever its encoding. Bodies are always decoded as UTF-8,
+    with one leading byte-order mark (BOM) removed; the `charset` parameter is ignored.
 15. **JSON pointers.** If the response body is JSON, an optional RFC 6901 pointer (e.g. `/data/0/price`)
     selects the targeted value (`~1` escapes `/`, `~0` escapes `~`). The pointer must start
     with `/`; an empty pointer `""` selects the entire document. A pointer that fails to resolve
