@@ -96,6 +96,15 @@ export function sha256Bytes(input: string | Buffer): Buffer {
   return createHash("sha256").update(input).digest();
 }
 
+/** The 32 bytes `submit()` commits for an escrow reference. A reference that is
+ * already 32 bytes of hex (optionally 0x-prefixed) is passed through, so it can
+ * equal what an escrow contract expects, for example the id encoding of
+ * `example-marketplace-escrow`. Any other string is hashed. */
+export function escrowRefBytes(ref: string): Buffer {
+  const match = /^(?:0x)?([0-9a-fA-F]{64})$/.exec(ref);
+  return match ? bufFromHex(match[1]) : sha256Bytes(ref);
+}
+
 export function hex(buf: Buffer): string {
   return buf.toString("hex");
 }
