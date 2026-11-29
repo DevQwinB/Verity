@@ -9,7 +9,25 @@ import {
   sha256Bytes,
   hex,
   bufFromHex,
+  escrowRefBytes,
 } from "./mappers.js";
+
+describe("escrowRefBytes", () => {
+  // example-marketplace-escrow's escrow_ref_for(7): the id, big-endian, in the last 8 bytes.
+  const forEscrow7 = "00".repeat(31) + "07";
+
+  it("passes 32 bytes of hex through, with or without 0x and in either case", () => {
+    assert.equal(escrowRefBytes(forEscrow7).toString("hex"), forEscrow7);
+    assert.equal(escrowRefBytes(`0x${forEscrow7}`).toString("hex"), forEscrow7);
+    assert.equal(escrowRefBytes("AB".repeat(32)).toString("hex"), "ab".repeat(32));
+  });
+
+  it("hashes any other reference", () => {
+    for (const ref of ["order-1234", "ab".repeat(31), "ab".repeat(33), `${forEscrow7} `, "zz".repeat(32)]) {
+      assert.deepEqual(escrowRefBytes(ref), sha256Bytes(ref), ref);
+    }
+  });
+});
 
 describe("fromChainVerdict", () => {
   const cases = [
