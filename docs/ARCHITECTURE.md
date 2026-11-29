@@ -1,7 +1,7 @@
 # Architecture
 
 A map of the code for contributors. The README says what Verity does and what
-it does not prove; [`prd-01-zkml-agent-truth.md`](../prd-01-zkml-agent-truth.md)
+it does not prove; [`docs/PRD.md`](PRD.md)
 is the product document. This file says where each responsibility lives and
 which rules you must not break when you touch it.
 
@@ -41,8 +41,8 @@ chain wins, and the backend should reconcile to it.
 | Crate | Role |
 |---|---|
 | `common` | Shared types (`SubmissionRecord`, `ConfigRecord`, `Verdict`, `Resolution`, `ResolutionMethod`, `TaskType`, …) and the single `Error` enum. |
-| `escrow-gate` | The core. Holds bonds and stakes, records submissions, replay votes and challenges, and computes verdicts. Entrypoints: `submit`, `register_reexecutor`, `withdraw_stake`, `attest_replay`, `release_attestation_lock`, `open_challenge`, `resolve_challenge`, `finalize`, `slash`, admin `update_config` / `set_reexecutor_approved`, and getters. |
-| `zk-verifier-registry` | Deployed **empty** as the Phase 2 anchor. `escrow-gate` rejects the ZK resolution method outright, so nothing can report a ZK-verified result. |
+| `escrow-gate` | The core. Holds bonds and stakes, records submissions, replay votes and challenges, and computes verdicts. Entrypoints: `submit`, `register_reexecutor`, `withdraw_stake`, `attest_replay`, `release_attestation_lock`, `open_challenge`, `resolve_challenge`, `finalize`, `slash`, admin `update_config` / `set_reexecutor_approved` / `propose_admin` / `set_treasury`, `accept_admin` for a proposed admin, and getters. Forfeited bonds and slashed stake are paid to a treasury address, which starts as the admin. |
+| `zk-verifier-registry` | Deployed **empty** as the Phase 2 anchor. `escrow-gate` rejects the ZK resolution method outright, so nothing can report a ZK-verified result. Its admin role moves with the same `propose_admin` / `accept_admin` pair. |
 | `example-marketplace-escrow` | Reference integration only. Not deployed. |
 
 Rules that hold in the contract and must keep holding (PRD §8; the proptest
@@ -152,9 +152,10 @@ Each agent holds one staked account's secret key and loops:
    what marks the worker online; only online workers are assigned.
 2. Fetch the declared artifacts by content hash.
 3. **Deterministic tasks:** `sandbox/runner.ts` runs the function in
-   `quickjs-emscripten` (WebAssembly) inside a worker thread with fixed
-   memory, stack and tick limits, no clock and no randomness. Exceeding a
-   limit is a mismatch, identically on every host.
+   fuel-instrumented `quickjs-emscripten` (WebAssembly) inside a worker thread
+   with fixed memory, stack and WebAssembly fuel limits, no clock and no
+   randomness. Exceeding a limit — in bytecode or native builtins — is a
+   mismatch, identically on every host.
 4. **Retrieval tasks:** `sandbox/retrieval.ts` re-fetches the declared URL
    with a private-address guard, retrying for a bounded time before concluding
    the target is at fault.
@@ -199,7 +200,7 @@ submit() + agent bond ──▶ SubmissionCreated event ──▶ indexer mirror
         │        mismatch → escalate this and the agent's other pending
         │                   submissions to a full quorum
         │
-        └─ anyone ─ open_challenge() + bond (while the window is open)
+        └─ anyone but the agent ─ open_challenge() + bond (while the window is open)
                          → resolve_challenge() by re-execution consensus
                            (the ZK method is rejected in Phase 1)
 

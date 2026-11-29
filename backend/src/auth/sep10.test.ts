@@ -14,6 +14,9 @@ const passphrase = "Test SDF Network ; September 2015";
 const homeDomain = "localhost";
 const webAuthDomain = "localhost:3001";
 const jwtSecret = "a".repeat(32);
+// The issuer is the advertised SEP-10 endpoint, built from PUBLIC_SCHEME and
+// WEB_AUTH_DOMAIN (PUBLIC_SCHEME defaults to http).
+const issuer = `http://${webAuthDomain}/auth`;
 
 Object.assign(process.env, {
   SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org",
@@ -31,7 +34,7 @@ Object.assign(process.env, {
 
 const Fastify = (await import("fastify")).default;
 const { HttpError } = await import("../http-error.js");
-const { buildChallenge, verifyChallenge, issueJwt, verifyJwt, sep10SigningKey } =
+const { buildChallenge, verifyChallenge, defaultAccountLookup, issueJwt, verifyJwt, sep10SigningKey } =
   await import("./sep10.js");
 const { authPlugin } = await import("./plugin.js");
 
@@ -212,18 +215,164 @@ test("POST /auth returns 503 on RPC failure and 400 on revoked key", async () =>
   assert.match(body400.error, /do not meet threshold/);
 });
 
+/** `signers` are in addition to the master key. */
+function existing(options: Omit<Parameters<typeof mockAccountEntry>[0], "accountId">) {
+  return async () => mockAccountEntry({ accountId: client.publicKey(), ...options });
+}
+
+function challengeSignedBy(...signers: Keypair[]): string {
+  return signers.reduce(signChallenge, buildChallenge(client.publicKey(), homeDomain));
+}
+
+test("signatures must add up to the medium threshold", async () => {
+  const cosigner = Keypair.random();
+  const lookup = existing({
+    masterWeight: 1,
+    mediumThreshold: 3,
+    signers: [
+      { publicKey: other.publicKey(), weight: 1 },
+      { publicKey: cosigner.publicKey(), weight: 2 },
+    ],
+  });
+
+  for (const signers of [[client], [cosigner], [client, other]]) {
+    await assert.rejects(verifyChallenge(challengeSignedBy(...signers), lookup), /do not meet threshold/);
+  }
+  for (const signers of [[client, cosigner], [other, cosigner]]) {
+    assert.deepEqual(await verifyChallenge(challengeSignedBy(...signers), lookup), {
+      account: client.publicKey(),
+    });
+  }
+});
+
+test("one key signing twice does not count twice", async () => {
+  const lookup = existing({ masterWeight: 1, mediumThreshold: 2 });
+  await assert.rejects(
+    verifyChallenge(challengeSignedBy(client, client), lookup),
+    /unrecognized signatures/,
+  );
+});
+
+test("a signature from a key that is not a signer is refused", async () => {
+  const lookup = existing({ masterWeight: 1, mediumThreshold: 1 });
+  await assert.rejects(
+    verifyChallenge(challengeSignedBy(client, other), lookup),
+    /unrecognized signatures/,
+  );
+});
+
+test("a medium threshold of 0 still needs a signer with weight above 0", async () => {
+  await assert.rejects(
+    verifyChallenge(challengeSignedBy(client), existing({ masterWeight: 0, mediumThreshold: 0 })),
+    /do not meet threshold/,
+  );
+  assert.deepEqual(
+    await verifyChallenge(challengeSignedBy(client), existing({ masterWeight: 1, mediumThreshold: 0 })),
+    { account: client.publicKey() },
+  );
+});
+
+test("the server's signature carries no weight, even as one of the account's signers", async () => {
+  const lookup = existing({
+    masterWeight: 0,
+    mediumThreshold: 1,
+    signers: [
+      { publicKey: server.publicKey(), weight: 255 },
+      { publicKey: other.publicKey(), weight: 1 },
+    ],
+  });
+  // Only the server's own signature, which every challenge already carries.
+  await assert.rejects(
+    verifyChallenge(buildChallenge(client.publicKey(), homeDomain), lookup),
+    /None of the given signers match/,
+  );
+  // The server's weight is not added to the client's revoked key either.
+  await assert.rejects(verifyChallenge(challengeSignedBy(client), lookup), /do not meet threshold/);
+});
+
+test("an account that does not exist cannot be signed for by another key", async () => {
+  await assert.rejects(
+    verifyChallenge(challengeSignedBy(other), noAccount),
+    /None of the given signers match/,
+  );
+});
+
+test("a ledger that does not answer in time is a 503, not a login", async () => {
+  await assert.rejects(
+    verifyChallenge(challengeSignedBy(client), () => new Promise(() => {}), 20),
+    (err: unknown) => err instanceof HttpError && err.statusCode === 503,
+  );
+});
+
+test("the 503 does not carry the RPC's own error text", async () => {
+  await assert.rejects(
+    verifyChallenge(challengeSignedBy(client), async () => {
+      throw new Error("connect ECONNREFUSED https://rpc.internal.example?key=hunter2");
+    }),
+    (err: unknown) => err instanceof HttpError && !err.message.includes("hunter2"),
+  );
+});
+
+/** A getLedgerEntries answer, round-tripped through XDR as the SDK parses it. */
+function ledgerAnswering(...entries: xdr.LedgerEntryData[]) {
+  return {
+    getLedgerEntries: async () => ({
+      latestLedger: 1,
+      entries: entries.map((val) => ({
+        val: xdr.LedgerEntryData.fromXDR(val.toXDR("base64"), "base64"),
+      })),
+    }),
+  } as unknown as NonNullable<Parameters<typeof defaultAccountLookup>[1]>;
+}
+
+test("the RPC lookup reads a revoked master key off the ledger entry", async () => {
+  const entry = mockAccountEntry({
+    accountId: client.publicKey(),
+    masterWeight: 0,
+    mediumThreshold: 2,
+    signers: [{ publicKey: other.publicKey(), weight: 2 }],
+  });
+  const ledger = ledgerAnswering(xdr.LedgerEntryData.account(entry));
+  const lookup = (id: string) => defaultAccountLookup(id, ledger);
+
+  await assert.rejects(verifyChallenge(challengeSignedBy(client), lookup), /do not meet threshold/);
+  assert.deepEqual(await verifyChallenge(challengeSignedBy(other), lookup), {
+    account: client.publicKey(),
+  });
+});
+
+test("the RPC lookup reports a missing account only when there is no entry", async () => {
+  assert.equal(await defaultAccountLookup(client.publicKey(), ledgerAnswering()), null);
+
+  const broken = { getLedgerEntries: async () => { throw new Error("rpc down"); } };
+  await assert.rejects(defaultAccountLookup(client.publicKey(), broken), /rpc down/);
+});
+
 test("JWT round-trips the account subject with a one-hour lifetime", () => {
-  const payload = verifyJwt(issueJwt(client.publicKey())) as {
+  const token = issueJwt(client.publicKey());
+  assert.deepEqual(verifyJwt(token), { sub: client.publicKey() });
+  const payload = jwt.decode(token) as {
     sub: string;
     iat: number;
     exp: number;
+    iss: string;
   };
   assert.equal(payload.sub, client.publicKey());
+  assert.equal(payload.iss, issuer);
   assert.equal(payload.exp - payload.iat, 3600);
 });
 
+test("JWT tokens are signed with HS256", () => {
+  const decoded = jwt.decode(issueJwt(client.publicKey()), { complete: true });
+  assert.equal(decoded?.header.alg, "HS256");
+});
+
 test("JWT verification rejects an already-expired signed token", () => {
-  const expired = jwt.sign({ sub: client.publicKey() }, jwtSecret, { expiresIn: -10 });
+  const expired = jwt.sign({ sub: client.publicKey() }, jwtSecret, {
+    algorithm: "HS256",
+    issuer,
+    expiresIn: -10,
+  });
   assert.throws(() => verifyJwt(expired), /jwt expired/);
 });
 
@@ -244,7 +393,36 @@ test("JWT verification rejects a token signed with a different secret", () => {
   const foreign = jwt.sign(
     { sub: client.publicKey() },
     "b".repeat(32),
-    { expiresIn: "1h" },
+    { algorithm: "HS256", issuer, expiresIn: "1h" },
   );
   assert.throws(() => verifyJwt(foreign), /invalid signature/);
+});
+
+test("JWT verification rejects a token issued by another deployment", () => {
+  const foreign = jwt.sign(
+    { sub: client.publicKey() },
+    jwtSecret,
+    { algorithm: "HS256", issuer: "https://other.example/auth", expiresIn: "1h" },
+  );
+  assert.throws(() => verifyJwt(foreign), /jwt issuer invalid/);
+});
+
+test("JWT verification rejects an algorithm other than HS256", () => {
+  const hs512 = jwt.sign(
+    { sub: client.publicKey() },
+    jwtSecret,
+    { algorithm: "HS512", issuer, expiresIn: "1h" },
+  );
+  assert.throws(() => verifyJwt(hs512), /invalid algorithm/);
+});
+
+test("JWT verification rejects a subject that is not a G-address", () => {
+  for (const sub of ["not-an-account", server.secret()]) {
+    const token = jwt.sign({ sub }, jwtSecret, {
+      algorithm: "HS256",
+      issuer,
+      expiresIn: "1h",
+    });
+    assert.throws(() => verifyJwt(token), /JWT subject is not a Stellar account/);
+  }
 });

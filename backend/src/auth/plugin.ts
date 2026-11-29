@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import cors from "@fastify/cors";
 import { StrKey } from "@stellar/stellar-sdk";
 import { z } from "zod";
 import { env } from "../config/env.js";
@@ -11,13 +12,27 @@ declare module "fastify" {
   }
 }
 
+/** Sign-in is where identities are minted, so it gets a much lower budget
+ * than the rest of the API. It applies per client address (and, for a request
+ * that already carries a valid token, per account too). */
+const authRateLimit = {
+  config: { rateLimit: { max: env.AUTH_REQUESTS_PER_MINUTE, timeWindow: "1 minute" } },
+};
+
 export interface AuthPluginOptions {
+  /** Reads the signing account from the ledger; the default asks the Soroban RPC. */
   accountLookup?: AccountLookup;
 }
 
-export async function authPlugin(app: FastifyInstance, opts?: AuthPluginOptions) {
-  const accountLookup = opts?.accountLookup;
-  app.get("/auth", async (req) => {
+export async function authPlugin(app: FastifyInstance, opts: AuthPluginOptions = {}) {
+  await app.register(cors, {
+    origin: "*",
+    methods: ["GET", "POST"],
+    allowedHeaders: ["Content-Type"],
+    credentials: false,
+  });
+
+  app.get("/auth", authRateLimit, async (req) => {
     const query = z
       .object({
         account: z
@@ -34,10 +49,10 @@ export async function authPlugin(app: FastifyInstance, opts?: AuthPluginOptions)
     return { transaction, network_passphrase: env.NETWORK_PASSPHRASE };
   });
 
-  app.post("/auth", async (req, reply) => {
+  app.post("/auth", authRateLimit, async (req, reply) => {
     const body = z.object({ transaction: z.string().min(1) }).parse(req.body);
     try {
-      const { account } = await verifyChallenge(body.transaction, accountLookup);
+      const { account } = await verifyChallenge(body.transaction, opts.accountLookup);
       const token = issueJwt(account);
       return { token };
     } catch (err) {
@@ -48,6 +63,10 @@ export async function authPlugin(app: FastifyInstance, opts?: AuthPluginOptions)
       reply.code(400);
       return { error: err instanceof Error ? err.message : "invalid challenge" };
     }
+  });
+
+  app.get("/v1/session", { preHandler: requireAuth }, async (req) => {
+    return { account: req.stellarAccount };
   });
 }
 
