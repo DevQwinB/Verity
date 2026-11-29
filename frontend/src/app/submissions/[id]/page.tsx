@@ -20,10 +20,39 @@ import { explorerUrl, NETWORK_PASSPHRASE } from "../../../lib/config";
 import { ChallengeWindowCountdown } from "../../../components/challenge-window-countdown";
 import { OpenChallengeButton } from "../../../components/open-challenge-button";
 import { AttestationCheck } from "../../../components/attestation-check";
+import { submissionFingerprint } from "../../../lib/submission-status";
+import { lastGood } from "../../../lib/last-good";
 
-const loadSubmissionDetail = cache((id: string) =>
-  backendGetOrNull<SubmissionDetail>(`/v1/submissions/${id}`)
-);
+const loadSubmissionDetail = cache(async (id: string): Promise<SubmissionDetail | null> => {
+  try {
+    const detail = await backendGetOrNull<SubmissionDetail>(`/v1/submissions/${id}`);
+    if (detail) lastGood.submissions.keep(id, detail);
+    return detail;
+  } catch (err) {
+    // Next's own control-flow errors (dynamic rendering, redirects) must pass.
+    unstable_rethrow(err);
+    const kept = lastGood.submissions.get(id);
+    if (!kept) throw err;
+    console.error(`submission page: ${id} could not be read; rendering the last copy`, err);
+    return kept;
+  }
+});
+
+/** The deployment's rules are read on every render too, so a refresh needs a
+ * stand-in for them as well. */
+async function loadConfig(): Promise<GateConfig> {
+  try {
+    const config = await backendGet<GateConfig>("/v1/config");
+    lastGood.config.keep("config", config);
+    return config;
+  } catch (err) {
+    unstable_rethrow(err);
+    const kept = lastGood.config.get("config");
+    if (!kept) throw err;
+    console.error("submission page: config could not be read; rendering the last copy", err);
+    return kept;
+  }
+}
 
 export async function generateMetadata({
   params,
@@ -78,7 +107,7 @@ export default async function SubmissionDetailPage({
   const { id } = await params;
   const [detail, config] = await Promise.all([
     loadSubmissionDetail(id),
-    backendGet<GateConfig>("/v1/config"),
+    loadConfig(),
   ]);
   if (!detail) notFound();
   const { submission, replays, spot_checks, challenge } = detail;
@@ -108,7 +137,12 @@ export default async function SubmissionDetailPage({
 
   return (
     <div className="space-y-6">
-      {live && <AutoRefresh />}
+      {live && (
+        <AutoRefresh
+          statusPath={`/api/submissions/${id}/status`}
+          initialFingerprint={submissionFingerprint(detail)}
+        />
+      )}
 
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
