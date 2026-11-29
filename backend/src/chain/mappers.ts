@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { TaskType as ChainTaskType } from "escrow-gate";
-import type { SubmissionResolutionMethod, TaskType } from "@verity/db";
+import type { ChallengeResolution, SubmissionResolutionMethod, TaskType } from "@verity/db";
 
 export function toChainTaskType(t: TaskType): ChainTaskType {
   if (t === "deterministic") return { tag: "Deterministic", values: void 0 };
@@ -58,10 +58,13 @@ function describeValue(v: unknown): string {
   }
 }
 
-export function fromChainResolution(v: unknown): "upheld" | "rejected" | null {
+/** `Expired` is what finalize() writes on a challenge that lapsed with no
+ * resolution. Null for `None` (still open) and for anything unrecognised. */
+export function fromChainResolution(v: unknown): ChallengeResolution | null {
   const tag = enumTag(v);
   if (tag === "Upheld") return "upheld";
   if (tag === "Rejected") return "rejected";
+  if (tag === "Expired") return "expired";
   return null;
 }
 
@@ -80,10 +83,26 @@ export function fromChainResolutionMethod(v: unknown): SubmissionResolutionMetho
   }
 }
 
+/** A challenge row only ever records a resolution the contract accepted;
+ * anything else (None, or a method this deployment cannot use) stays null. */
+export function challengeResolutionMethod(v: unknown): "reexecution_consensus" | "zk_proof" | null {
+  const method = fromChainResolutionMethod(v);
+  return method === "reexecution_consensus" || method === "zk_proof" ? method : null;
+}
+
 /** Deterministic 32-byte content address, matching what the contract expects
  * for BytesN<32> fields (escrow_ref/input_hash/output_hash). */
 export function sha256Bytes(input: string | Buffer): Buffer {
   return createHash("sha256").update(input).digest();
+}
+
+/** The 32 bytes `submit()` commits for an escrow reference. A reference that is
+ * already 32 bytes of hex (optionally 0x-prefixed) is passed through, so it can
+ * equal what an escrow contract expects, for example the id encoding of
+ * `example-marketplace-escrow`. Any other string is hashed. */
+export function escrowRefBytes(ref: string): Buffer {
+  const match = /^(?:0x)?([0-9a-fA-F]{64})$/.exec(ref);
+  return match ? bufFromHex(match[1]) : sha256Bytes(ref);
 }
 
 export function hex(buf: Buffer): string {
