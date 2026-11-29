@@ -7,8 +7,13 @@ import type { GateConfig, Reexecutor, SlashingEvent } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { ReexecutorStatus, reexecutorStanding } from "../../../components/reexecutor-status";
 import { WithdrawStake } from "../../../components/withdraw-stake";
-import { stroopsToXlm, truncateMiddle, formatRelativeTime } from "../../../lib/format";
-import { TESTNET_EXPLORER_ACCOUNT, TESTNET_EXPLORER_TX } from "../../../lib/config";
+import {
+  formatRelativeTime,
+  formatUnits,
+  resolveBondAsset,
+  truncateMiddle,
+} from "../../../lib/format";
+import { explorerUrl } from "../../../lib/config";
 
 const loadReexecutorDetail = cache((id: string) =>
   backendGetOrNull<{ reexecutor: Reexecutor; slashing_events: SlashingEvent[] }>(
@@ -46,6 +51,7 @@ export default async function ReexecutorDetailPage({
   ]);
   if (!data) notFound();
   const { reexecutor, slashing_events } = data;
+  const asset = resolveBondAsset(config.bond_asset);
   const standing = reexecutorStanding(reexecutor, config.reexecutor_allowlist);
   const { stats } = reexecutor;
   const judged = stats.agreed + stats.disagreed;
@@ -59,7 +65,7 @@ export default async function ReexecutorDetailPage({
           </Link>
           <h1 className="mt-2 font-mono text-xl">{truncateMiddle(reexecutor.stellar_account, 8, 8)}</h1>
           <a
-            href={TESTNET_EXPLORER_ACCOUNT(reexecutor.stellar_account)}
+            href={explorerUrl("account", reexecutor.stellar_account, config.network_passphrase)}
             target="_blank"
             rel="noreferrer"
             className="text-xs text-accent underline-offset-2 hover:underline"
@@ -74,7 +80,11 @@ export default async function ReexecutorDetailPage({
       </div>
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Tile label="Stake" value={`${stroopsToXlm(reexecutor.stake_amount)} XLM`} hint={`Floor ${stroopsToXlm(config.min_stake_floor)} XLM`} />
+        <Tile
+          label="Stake"
+          value={formatUnits(reexecutor.stake_amount, asset.decimals, asset.symbol)}
+          hint={`Floor ${formatUnits(config.min_stake_floor, asset.decimals, asset.symbol)}`}
+        />
         <Tile
           label="Votes cast"
           value={String(stats.attested)}
@@ -98,6 +108,8 @@ export default async function ReexecutorDetailPage({
           account={reexecutor.stellar_account}
           stakeStroops={reexecutor.stake_amount}
           floorStroops={config.min_stake_floor}
+          networkPassphrase={config.network_passphrase}
+          bondAsset={config.bond_asset}
         />
       </WithdrawPanel>
 
@@ -132,10 +144,12 @@ export default async function ReexecutorDetailPage({
                     <p className="text-xs text-text-tertiary">{formatRelativeTime(event.created_at)}</p>
                   </div>
                   <div className="text-right">
-                    <p className="font-mono text-status-slashed">−{stroopsToXlm(event.amount)} XLM</p>
+                    <p className="font-mono text-status-slashed">
+                      −{formatUnits(event.amount, asset.decimals, asset.symbol)}
+                    </p>
                     {event.tx_hash && (
                       <a
-                        href={TESTNET_EXPLORER_TX(event.tx_hash)}
+                        href={explorerUrl("tx", event.tx_hash, config.network_passphrase)}
                         target="_blank"
                         rel="noreferrer"
                         className="text-xs text-accent underline-offset-2 hover:underline"

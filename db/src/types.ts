@@ -54,6 +54,8 @@ export interface SubmissionTable {
   finalize_tx_hash: string | null;
   escrow_value: string | null;
   min_challenger_bond: string | null;
+  /** When a retrieval submission was escalated to a full replay quorum (mismatch, challenge, or agent flagged). */
+  full_replay_requested_at: Timestamp | null;
   /** Last time the relay endpoint broadcast this draft's signed transaction. */
   relay_started_at: Timestamp | null;
   created_at: GeneratedTimestamp;
@@ -104,7 +106,8 @@ export interface SpotCheckTable {
   evidence: unknown | null;
 }
 
-export type ChallengeResolution = "upheld" | "rejected";
+/** `expired`: no quorum resolved the challenge in time; both bonds went back. */
+export type ChallengeResolution = "upheld" | "rejected" | "expired";
 export type ChallengeResolutionMethod =
   | "reexecution_consensus"
   | "zk_proof"
@@ -187,6 +190,7 @@ export interface WebhookDeliveryTable {
   status: Generated<WebhookDeliveryStatus>;
   attempts: Generated<number>;
   last_attempt_at: Timestamp | null;
+  next_attempt_at: Timestamp | null;
   response_code: number | null;
   created_at: GeneratedTimestamp;
 }
