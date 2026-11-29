@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { Database } from "@verity/db";
 import { z } from "zod";
 import { requireAuth } from "../../auth/plugin.js";
@@ -28,6 +28,12 @@ export const MAX_WEBHOOKS_PER_MARKETPLACE = 10;
 
 const webhookColumns = ["id", "url", "events", "active", "created_at"] as const;
 
+/** Display name a marketplace's owner may give it. It is repeated in every row
+ * of the verification-rates report, so it is bounded. */
+export const marketplaceBodySchema = z.object({
+  name: z.string().trim().min(1).max(100),
+});
+
 /** True when the caller owns the marketplace; otherwise sets the 403 reply. */
 async function ownsMarketplace(
   marketplaceId: string,
@@ -49,6 +55,22 @@ async function ownsMarketplace(
 
 const notOwnerError = { error: "only the marketplace's own account can manage its webhooks" };
 
+/** The owner naming their marketplace: creates it, or renames the one that
+ * exists. `xmax` is 0 only for a row this statement inserted, which tells the
+ * two apart without a separate, racy lookup. */
+async function setMarketplaceName(account: string, name: string, database: Kysely<Database> = db) {
+  const { created, ...row } = await database
+    .insertInto("marketplace")
+    .values({ stellar_account: account, name })
+    .onConflict((oc) => oc.column("stellar_account").doUpdateSet({ name }))
+    .returningAll()
+    .returning(sql<boolean>`xmax = 0`.as("created"))
+    .executeTakeFirstOrThrow();
+
+  return { row, created };
+}
+
+/** Never renames: submitting work must not overwrite a chosen name. */
 async function upsertMarketplace(account: string, name: string, database: Kysely<Database> = db) {
   const inserted = await database
     .insertInto("marketplace")
@@ -74,9 +96,9 @@ export async function marketplacesRoutes(app: FastifyInstance, opts?: { db?: Kys
   const database = opts?.db ?? db;
 
   app.post("/v1/marketplaces", { preHandler: requireAuth }, async (req, reply) => {
-    const body = z.object({ name: z.string().min(1) }).parse(req.body);
+    const body = marketplaceBodySchema.parse(req.body);
     const account = req.stellarAccount!;
-    const { row, created } = await upsertMarketplace(account, body.name, database);
+    const { row, created } = await setMarketplaceName(account, body.name, database);
     if (created) {
       reply.code(201);
     }
@@ -175,7 +197,7 @@ export async function marketplacesRoutes(app: FastifyInstance, opts?: { db?: Kys
   });
 }
 
-export async function findOrCreateMarketplaceForAccount(account: string) {
-  const { row } = await upsertMarketplace(account, account);
+export async function findOrCreateMarketplaceForAccount(account: string, database: Kysely<Database> = db) {
+  const { row } = await upsertMarketplace(account, account, database);
   return row;
 }

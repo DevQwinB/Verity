@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
-import { sql } from "kysely";
+import { sql, type Kysely, type Selectable } from "kysely";
+import type { Database, WebhookDeliveryTable } from "@verity/db";
 import { db } from "../../db.js";
 import { resolvePublicTarget } from "./url-guard.js";
 import { postPinned } from "./post-pinned.js";
@@ -53,6 +54,28 @@ export function describeError(err: unknown): string {
 
 export const DELIVERY_TIMEOUT_MS = 5_000;
 
+/** A run of the retry worker claims at most this many rows... */
+export const RETRY_BATCH_SIZE = 20;
+/** ...and sends this many at once. */
+export const RETRY_CONCURRENCY = 5;
+/** How long a claimed row is hidden from other runs. A send takes at most two
+ * DELIVERY_TIMEOUT_MS (name lookup, then the request), so a whole batch takes
+ * at most RETRY_BATCH_SIZE / RETRY_CONCURRENCY of those: 40 s. */
+export const RETRY_LEASE_MS = 120_000;
+/** A `pending` row this old lost its first send, for example to a restart. */
+const ORPHANED_AFTER_MS = 5 * 60_000;
+
+/** How a request leaves the machine; the tests replace it. */
+export const webhookTransport = { resolve: resolvePublicTarget, post: postPinned };
+
+/** The name lookup has no timeout of its own. */
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`not finished within ${ms / 1000}s`)), ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 export interface WebhookSubscriptionRecord {
   id: string;
   marketplace_id: string;
@@ -62,46 +85,54 @@ export interface WebhookSubscriptionRecord {
   active: boolean;
 }
 
-/**
- * Creates a webhook delivery record without sending it.
- * Returns the delivery ID.
- */
-export async function createDelivery(
-  sub: WebhookSubscriptionRecord,
-  eventType: string,
-  payload: unknown
-): Promise<string> {
-  const delivery = await db
-    .insertInto("webhook_delivery")
-    .values({ subscription_id: sub.id, event_type: eventType, payload: payload as any })
-    .returningAll()
-    .executeTakeFirstOrThrow();
-  return delivery.id;
+/** A delivery row that has been written but not sent yet. */
+export interface EnqueuedWebhook {
+  delivery: Selectable<WebhookDeliveryTable>;
+  subscription: WebhookSubscriptionRecord;
 }
 
 /**
- * Attempts a single delivery of a webhook. The delivery row must already exist.
- * Returns true if the delivery was accepted (2xx), false if it should be retried,
- * and throws if the subscription is inactive (so it won't be retried).
+ * Writes a `pending` delivery row for every active subscription of the
+ * marketplace that wants the event (transactional outbox). Pass the
+ * transaction that makes the status change being announced, so the two commit
+ * or roll back together, and hand the result to sendEnqueued() after commit.
  */
-export async function attemptDelivery(
-  deliveryId: string,
-  sub: WebhookSubscriptionRecord,
+export async function enqueueWebhook(
+  trx: Kysely<Database>,
+  marketplaceId: string,
   eventType: string,
   payload: unknown
-): Promise<boolean> {
-  // Re-check subscription is still active
-  const currentSub = await db
+): Promise<EnqueuedWebhook[]> {
+  const subs = await trx
     .selectFrom("webhook_subscription")
-    .select(["id", "active"])
-    .where("id", "=", sub.id)
-    .executeTakeFirst();
+    .selectAll()
+    .where("marketplace_id", "=", marketplaceId)
+    .where("active", "=", true)
+    .execute();
 
-  if (!currentSub || !currentSub.active) {
-    throw new Error("subscription inactive");
+  const enqueued: EnqueuedWebhook[] = [];
+  for (const subscription of subs.filter((s) => s.events.includes(eventType))) {
+    const delivery = await trx
+      .insertInto("webhook_delivery")
+      .values({ subscription_id: subscription.id, event_type: eventType, payload: payload as any })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    enqueued.push({ delivery, subscription });
   }
+  return enqueued;
+}
 
-  const body = JSON.stringify({ event: eventType, data: payload });
+/**
+ * Sends one delivery row and records the outcome on it: `delivered` on a 2xx,
+ * otherwise `failed`, with `next_attempt_at` set while a retry is still due.
+ * Every attempt is signed with a fresh timestamp under the same delivery id,
+ * and re-runs the SSRF check with the checked address pinned for the request.
+ */
+export async function attemptDelivery({ delivery, subscription: sub }: EnqueuedWebhook): Promise<void> {
+  const eventType = delivery.event_type;
+  const deliveryId = delivery.id;
+  const attempt = delivery.attempts + 1;
+  const body = JSON.stringify({ event: eventType, data: delivery.payload });
   const origin = getUrlOrigin(sub.url);
 
   // Signed over timestamp, delivery id and body so a captured request cannot be
@@ -111,13 +142,14 @@ export async function attemptDelivery(
     .update(`${timestamp}.${deliveryId}.${body}`)
     .digest("hex");
 
+  let statusCode: number | null = null;
   try {
     // Re-checked at send time: the host may resolve somewhere else now than
     // it did when the subscription was created. The request then connects to
     // the address that was checked, so it cannot resolve elsewhere in between.
     // No redirects, for the same reason.
-    const target = await resolvePublicTarget(sub.url);
-    const res = await postPinned(target, {
+    const target = await withDeadline(webhookTransport.resolve(sub.url), DELIVERY_TIMEOUT_MS);
+    const res = await webhookTransport.post(target, {
       headers: {
         "content-type": "application/json",
         "x-verity-delivery": deliveryId,
@@ -127,129 +159,55 @@ export async function attemptDelivery(
       body,
       timeoutMs: DELIVERY_TIMEOUT_MS,
     });
-
-    const statusCode = res.status;
-    const isOk = statusCode >= 200 && statusCode < 300;
-
-    const nextAttempt = isOk ? 0 : (await getAttempts(deliveryId)) + 1;
-    const nextAttemptAt = isOk || !shouldRetry(statusCode) || nextAttempt >= MAX_DELIVERY_ATTEMPTS
-      ? null
-      : new Date(Date.now() + backoffMs(nextAttempt));
-
-    await db
-      .updateTable("webhook_delivery")
-      .set({
-        status: isOk ? "delivered" : "failed",
-        attempts: sql<number>`attempts + 1`,
-        last_attempt_at: new Date(),
-        response_code: statusCode,
-        next_attempt_at: nextAttemptAt,
-      })
-      .where("id", "=", deliveryId)
-      .execute();
-
-    if (!isOk) {
-      console.error(
-        `[webhook] delivery ${deliveryId} (${eventType}) to ${origin} failed: ${statusCode}`
-      );
+    statusCode = res.status;
+    if (statusCode < 200 || statusCode >= 300) {
+      console.error(`[webhook] delivery ${deliveryId} (${eventType}) to ${origin} failed: ${statusCode}`);
     }
-    return isOk;
   } catch (err) {
     try {
-      const currentAttempts = await getAttempts(deliveryId);
-      const nextAttempt = currentAttempts + 1;
-      const nextAttemptAt = shouldRetry(null) && nextAttempt < MAX_DELIVERY_ATTEMPTS
-        ? new Date(Date.now() + backoffMs(nextAttempt))
-        : null;
-
-      await db
-        .updateTable("webhook_delivery")
-        .set({
-          status: "failed",
-          attempts: nextAttempt,
-          last_attempt_at: new Date(),
-          next_attempt_at: nextAttemptAt,
-        })
-        .where("id", "=", deliveryId)
-        .execute();
-    } catch (dbErr) {
-      console.error(`[webhook] failed to record failure for delivery ${deliveryId}:`, dbErr);
-    }
-
-    try {
-      const reason = describeError(err);
-      console.error(
-        `[webhook] delivery ${deliveryId} (${eventType}) to ${origin} failed: ${reason}`
-      );
+      console.error(`[webhook] delivery ${deliveryId} (${eventType}) to ${origin} failed: ${describeError(err)}`);
     } catch (logErr) {
       console.error(`[webhook] delivery ${deliveryId} (${eventType}) to ${origin} failed: logging error`, logErr);
     }
-    return false;
+  }
+
+  const delivered = statusCode !== null && statusCode >= 200 && statusCode < 300;
+  const retry = !delivered && shouldRetry(statusCode) && attempt < MAX_DELIVERY_ATTEMPTS;
+  try {
+    await db
+      .updateTable("webhook_delivery")
+      .set({
+        status: delivered ? "delivered" : "failed",
+        attempts: attempt,
+        last_attempt_at: new Date(),
+        response_code: statusCode,
+        next_attempt_at: retry ? new Date(Date.now() + backoffMs(attempt)) : null,
+      })
+      .where("id", "=", deliveryId)
+      .execute();
+  } catch (dbErr) {
+    console.error(`[webhook] failed to record attempt for delivery ${deliveryId}:`, dbErr);
   }
 }
 
-async function getAttempts(deliveryId: string): Promise<number> {
-  const row = await db
-    .selectFrom("webhook_delivery")
-    .select(["attempts"])
-    .where("id", "=", deliveryId)
-    .executeTakeFirst();
-  return row?.attempts ?? 1;
-}
-
 /**
- * Delivers a single webhook event to a subscription.
- * Handles SSRF guard checking with the checked address pinned for the request,
- * an overall per-request timeout, and database status tracking.
- * This is the original single-attempt delivery; it now uses the retry infrastructure.
+ * Claims up to RETRY_BATCH_SIZE rows that are owed a send, for subscriptions
+ * that are still active: `failed` rows whose backoff has passed, and `pending`
+ * rows old enough that their first send cannot still be running. Claiming
+ * pushes next_attempt_at out by the lease, so no other run takes the row while
+ * this one sends it, and a run that dies leaves it to be picked up again.
  */
-export async function deliver(
-  sub: WebhookSubscriptionRecord,
-  eventType: string,
-  payload: unknown
-): Promise<void> {
-  const deliveryId = await createDelivery(sub, eventType, payload);
-  await attemptDelivery(deliveryId, sub, eventType, payload);
-}
-
-/**
- * Retries pending and failed webhook deliveries that are due.
- * Picks failed rows where next_attempt_at <= now, and pending rows older than
- * a lease cutoff (created_at < now - 5 minutes). Claims rows atomically by
- * setting a short lease (next_attempt_at = now + 60s) inside a transaction
- * with FOR UPDATE SKIP LOCKED, then attempts delivery outside the transaction.
- */
-export async function retryWebhooksOnce(): Promise<number> {
+async function claimDueDeliveries(): Promise<EnqueuedWebhook[]> {
   const now = new Date();
-  const leaseMs = 60_000;
-  const pendingCutoff = new Date(now.getTime() - 5 * 60 * 1000);
+  const orphanedBefore = new Date(now.getTime() - ORPHANED_AFTER_MS);
 
-  // Claim due rows atomically: update next_attempt_at to a short lease timestamp
-  // for rows that are due for retry, using FOR UPDATE SKIP LOCKED to avoid
-  // overlapping ticks. Only pick:
-  // - failed rows with next_attempt_at <= now
-  // - pending rows created more than 5 minutes ago (orphaned)
-  const claimed = await db.transaction().execute(async (trx) => {
-    const rows = await trx
+  return db.transaction().execute(async (trx) => {
+    const due = await trx
       .selectFrom("webhook_delivery")
-      .innerJoin(
-        "webhook_subscription",
-        "webhook_subscription.id",
-        "webhook_delivery.subscription_id"
-      )
-      .select([
-        "webhook_delivery.id",
-        "webhook_delivery.subscription_id",
-        "webhook_delivery.event_type",
-        "webhook_delivery.payload",
-        "webhook_delivery.attempts",
-        "webhook_subscription.url",
-        "webhook_subscription.secret",
-        "webhook_subscription.active",
-        "webhook_subscription.events",
-        "webhook_subscription.marketplace_id",
-      ])
-      .where("webhook_delivery.status", "in", ["pending", "failed"])
+      .innerJoin("webhook_subscription", "webhook_subscription.id", "webhook_delivery.subscription_id")
+      .select("webhook_delivery.id")
+      .where("webhook_subscription.active", "=", true)
+      .where("webhook_delivery.attempts", "<", MAX_DELIVERY_ATTEMPTS)
       .where((eb) =>
         eb.or([
           eb.and([
@@ -258,96 +216,68 @@ export async function retryWebhooksOnce(): Promise<number> {
           ]),
           eb.and([
             eb("webhook_delivery.status", "=", "pending"),
-            eb("webhook_delivery.created_at", "<", pendingCutoff),
+            eb("webhook_delivery.created_at", "<", orphanedBefore),
+            eb.or([
+              eb("webhook_delivery.next_attempt_at", "is", null),
+              eb("webhook_delivery.next_attempt_at", "<=", now),
+            ]),
           ]),
         ])
       )
-      .where("webhook_subscription.active", "=", true)
-      .where("webhook_delivery.attempts", "<", MAX_DELIVERY_ATTEMPTS)
+      .orderBy(sql`coalesce(webhook_delivery.next_attempt_at, webhook_delivery.created_at)`)
+      .limit(RETRY_BATCH_SIZE)
       .forUpdate(["webhook_delivery"])
       .skipLocked()
-      .limit(50)
       .execute();
+    if (due.length === 0) return [];
 
-    if (rows.length === 0) return [];
-
-    const leaseUntil = new Date(Date.now() + leaseMs);
-    await trx
+    const deliveries = await trx
       .updateTable("webhook_delivery")
-      .set({ next_attempt_at: leaseUntil })
-      .where(
-        "id",
-        "in",
-        rows.map((r) => r.id)
-      )
+      .set({ next_attempt_at: new Date(now.getTime() + RETRY_LEASE_MS) })
+      .where("id", "in", due.map((d) => d.id))
+      .returningAll()
       .execute();
-
-    return rows;
+    const subscriptions = await trx
+      .selectFrom("webhook_subscription")
+      .selectAll()
+      .where("id", "in", [...new Set(deliveries.map((d) => d.subscription_id))])
+      .execute();
+    const byId = new Map(subscriptions.map((s) => [s.id, s]));
+    return deliveries.map((delivery) => ({ delivery, subscription: byId.get(delivery.subscription_id)! }));
   });
-
-  let retried = 0;
-  for (const row of claimed) {
-    try {
-      const sub: WebhookSubscriptionRecord = {
-        id: row.subscription_id,
-        marketplace_id: row.marketplace_id,
-        url: row.url,
-        secret: row.secret,
-        events: row.events,
-        active: row.active,
-      };
-      await attemptDelivery(row.id, sub, row.event_type, row.payload);
-      retried++;
-    } catch (err) {
-      if ((err as Error).message === "subscription inactive") {
-        continue; // Don't retry inactive subscriptions
-      }
-      console.error(`[webhook] retry failed for delivery ${row.id}:`, err);
-    }
-  }
-  return retried;
 }
 
-export interface DispatchWebhookDeps {
-  db?: typeof db;
-  deliver?: typeof deliver;
+/** One retry pass: claim, then send with bounded concurrency. Returns how many
+ * deliveries were attempted. */
+export async function retryWebhooksOnce(): Promise<number> {
+  const queue = await claimDueDeliveries();
+  const claimed = queue.length;
+  await Promise.all(
+    Array.from({ length: RETRY_CONCURRENCY }, async () => {
+      for (let item = queue.shift(); item; item = queue.shift()) {
+        await attemptDelivery(item);
+      }
+    })
+  );
+  return claimed;
 }
 
 /**
- * Dispatches webhook events for a marketplace without blocking caller loops.
- *
- * It awaits loading the active subscriptions for the marketplace, then kicks off
- * all matching deliveries concurrently in the background. Webhook deliveries run
- * with a short per-request timeout (5s) and release their connection bodies.
- *
- * If the process exits while deliveries are in flight, their rows stay `pending`
- * and will be retried by the retry worker.
+ * Sends freshly committed deliveries concurrently without blocking the caller.
+ * If the process exits while they are in flight, their rows stay `pending`
+ * and the retry worker picks them up.
  */
-export async function dispatchWebhook(
-  marketplaceId: string,
-  eventType: string,
-  payload: unknown,
-  deps: DispatchWebhookDeps = {}
-): Promise<void> {
-  const database = deps.db ?? db;
-  const send = deps.deliver ?? deliver;
-  const subs = await database
-    .selectFrom("webhook_subscription")
-    .selectAll()
-    .where("marketplace_id", "=", marketplaceId)
-    .where("active", "=", true)
-    .execute();
-
-  const matching = subs.filter((sub) => sub.events.includes(eventType));
-  if (matching.length === 0) {
-    return;
-  }
-
-  // Trigger deliveries concurrently without awaiting network completion
+export function sendEnqueued(
+  enqueued: EnqueuedWebhook[],
+  send: (item: EnqueuedWebhook) => Promise<void> = attemptDelivery
+): void {
   void Promise.allSettled(
-    matching.map((sub) =>
-      send(sub, eventType, payload).catch((err) => {
-        console.error(`[webhook] unhandled error delivering event ${eventType} to subscription ${sub.id}:`, err);
+    enqueued.map((item) =>
+      send(item).catch((err) => {
+        console.error(
+          `[webhook] unhandled error delivering event ${item.delivery.event_type} to subscription ${item.subscription.id}:`,
+          err
+        );
       })
     )
   );

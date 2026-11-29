@@ -110,6 +110,7 @@ pnpm test:contracts                                   # cargo test in contracts/
 pnpm --filter escrow-gate --filter zk-verifier-registry build   # bindings build output, needed by typecheck
 pnpm typecheck                                        # every package
 pnpm --filter @verity/backend test                    # backend unit tests
+VERITY_DB_TESTS=1 pnpm --filter @verity/backend test  # plus worker tests on a throw-away Postgres
 pnpm --filter @verity/frontend test                   # dashboard unit tests
 pnpm --filter @verity/reexecutor-agent test           # sandbox, canonical JSON, retrieval
 pnpm lint                                             # frontend ESLint

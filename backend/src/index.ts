@@ -1,11 +1,34 @@
 import { buildApp } from "./app.js";
+import { assertBondAssetMatchesGate } from "./chain/bond-asset.js";
+import { escrowGateAsKeeper } from "./chain/clients.js";
 import { env } from "./config/env.js";
 import { db } from "./db.js";
 import { startIndexer } from "./workers/indexer.js";
 import { startScheduler } from "./workers/scheduler.js";
+import { assertContractMatch } from "./workers/contract-guard.js";
 
 async function main() {
   const app = await buildApp();
+  // Before anything is served: a backend configured for another token than
+  // the gate takes would tell every client to approve the wrong one.
+  await assertBondAssetMatchesGate({
+    read: async () => (await escrowGateAsKeeper.get_bond_asset()).result,
+    configured: env.BOND_ASSET_CONTRACT_ID,
+    gateId: env.ESCROW_GATE_CONTRACT_ID,
+    warn: (message) => app.log.warn(message),
+  });
+  // Also before anything is served, and before the indexer can create a cursor.
+  // An API-only instance writes nothing chain-derived, so it is not blocked.
+  if (env.RUN_WORKERS) {
+    await assertContractMatch(env.ESCROW_GATE_CONTRACT_ID, {
+      logger: app.log,
+      exit: async (code) => {
+        await app.close().catch((err) => app.log.error(err));
+        await db.destroy().catch((err) => app.log.error(err));
+        process.exit(code);
+      },
+    });
+  }
   await app.listen({ port: env.PORT, host: "0.0.0.0" });
 
   // The indexer owns the chain cursor and the scheduler signs with the keeper

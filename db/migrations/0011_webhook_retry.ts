@@ -1,13 +1,9 @@
-import { Kysely, sql } from "kysely";
+import type { Kysely } from "kysely";
 
 export async function up(db: Kysely<any>): Promise<void> {
-  // Add next_attempt_at column for webhook retry scheduling
-  await db.schema
-    .alterTable("webhook_delivery")
-    .addColumn("next_attempt_at", "timestamptz")
-    .execute();
+  // When the retry worker may next send the row; null once it never will.
+  await db.schema.alterTable("webhook_delivery").addColumn("next_attempt_at", "timestamptz").execute();
 
-  // Partial index for efficient retry scheduling
   await db.schema
     .createIndex("webhook_delivery_retry_idx")
     .on("webhook_delivery")
