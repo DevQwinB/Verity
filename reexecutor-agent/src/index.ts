@@ -16,6 +16,7 @@ import {
 } from "./sep10.js";
 import { findConfigMismatches, type BackendConfig } from "./config.js";
 import { ApiError, createWorker } from "./worker.js";
+import { createWorkerMetrics, startMetricsServer } from "./metrics.js";
 import { handleStopSignals, runUntilStopped, SHUTDOWN_GRACE_MS } from "./shutdown.js";
 
 function requireEnv(name: string): string {
@@ -133,6 +134,10 @@ async function main() {
   // be reachable to prove internet access before voting mismatch on an unreachable target.
   const internetCheckUrl = process.env.INTERNET_CHECK_URL || defaultInternetCheckUrl(networkPassphrase);
   const once = process.argv.includes("--once");
+  // Opt-in health and metrics listener: nothing listens without METRICS_PORT.
+  // `||`, not `??`: an empty METRICS_HOST would listen on every interface.
+  const metricsPort = process.env.METRICS_PORT ? numberEnv("METRICS_PORT", 0, 1) : undefined;
+  const metricsHost = process.env.METRICS_HOST || "127.0.0.1";
   // SEP-10 trust anchors. All three are optional: anything missing is
   // discovered once from the backend's /.well-known/stellar.toml at startup,
   // so pnpm dev and the compose fleet need no extra configuration. Set them to
@@ -219,8 +224,14 @@ async function main() {
   const stopping = new AbortController();
   let polling = false;
 
+  const metrics = createWorkerMetrics({
+    pollIntervalMs: pollMs,
+    votingBlockedUntil: () => worker.votingBlockedUntil,
+  });
+
   const worker = createWorker({
     stopping: stopping.signal,
+    events: metrics.events,
     api,
     client,
     publicKey,
@@ -249,6 +260,11 @@ async function main() {
 
   console.log(`[reexecutor-agent] starting as ${publicKey}`);
   console.log(`[reexecutor-agent] replay engine: ${REPLAY_ENGINE}`);
+  if (metricsPort !== undefined) {
+    // Up before the first backend call, so /healthz answers 503 during startup.
+    await startMetricsServer(metricsPort, metricsHost, metrics.health, metrics.registry);
+    console.log(`[reexecutor-agent] health and metrics on http://${metricsHost}:${metricsPort}`);
+  }
   await warnIfProbePrivateAndNoInternet(connectivityCheckUrl, internetCheckUrl);
   if (isInsecureBackendUrl(backendUrl)) {
     console.warn(

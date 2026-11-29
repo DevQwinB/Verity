@@ -21,6 +21,13 @@ x-reexecutor: &reexecutor
   profiles: [fleet]
   # Longer than the worker's 25 s shutdown grace (reexecutor-agent/src/shutdown.ts).
   stop_grace_period: 30s
+  # Passes when METRICS_PORT is unset: there is no endpoint to ask.
+  healthcheck:
+    test: ["CMD-SHELL", 'test -z "$$METRICS_PORT" || wget -qO /dev/null "http://127.0.0.1:$$METRICS_PORT/healthz" || exit 1']
+    interval: 15s
+    timeout: 5s
+    start_period: 30s
+    retries: 3
   depends_on:
     backend:
       condition: service_healthy
@@ -32,6 +39,8 @@ x-reexecutor-env: &reexecutor-env
   HEARTBEAT_INTERVAL_MS: ${HEARTBEAT_INTERVAL_MS:-}
   RETRIEVAL_RETRY_BUDGET_S: ${RETRIEVAL_RETRY_BUDGET_S:-}
   REPLAY_CONCURRENCY: ${REPLAY_CONCURRENCY:-}
+  METRICS_PORT: ${METRICS_PORT:-}
+  METRICS_HOST: ${METRICS_HOST:-}
   CONNECTIVITY_CHECK_URL: ${CONNECTIVITY_CHECK_URL:-}
 
 services:

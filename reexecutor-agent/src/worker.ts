@@ -19,6 +19,7 @@ import {
 import { NO_OUTPUT_HASH, voteMatches } from "./vote.js";
 import { startHeartbeat, type Heartbeat } from "./heartbeat.js";
 import { verifiedArtifact, extractArtifactHash } from "./artifact.js";
+import type { WorkerEvents } from "./metrics.js";
 
 const DEFAULT_VOTING_BLOCK_MS = 60_000;
 const DEFAULT_RESYNC_COOLDOWN_MS = 60_000;
@@ -111,6 +112,8 @@ export interface WorkerOptions {
   random?: () => number;
   /** Once aborted, no further assignment is started. */
   stopping?: AbortSignal;
+  /** Counts what the worker does, for the metrics endpoint. */
+  events?: WorkerEvents;
   resyncCooldownMs?: number;
   retrievalRetryBudgetS?: number;
   connectivityCheckUrl?: string;
@@ -154,6 +157,7 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     replayConcurrency = 1,
     random = Math.random,
     stopping,
+    events,
     resyncCooldownMs = DEFAULT_RESYNC_COOLDOWN_MS,
     retrievalRetryBudgetS = 120,
     connectivityCheckUrl = process.env.CONNECTIVITY_CHECK_URL ?? process.env.SOROBAN_RPC_URL ?? "https://soroban-testnet.stellar.org",
@@ -307,6 +311,7 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
         if (err instanceof RetrievalHostError) throw err;
         const message = (err as Error).message;
         if (!(err instanceof RetrievalTransientError)) return noOutput(`retrieval failed: ${message}`);
+        events?.retrievalTransient();
 
         const nowS = now() / 1000;
         const first = firstUnreachableAt.get(a.chain_submission_id) ?? nowS;
@@ -341,7 +346,10 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     try {
       return await replay(functionSource, input);
     } catch (err) {
-      if (err instanceof ReplayInfrastructureError) throw err;
+      if (err instanceof ReplayInfrastructureError) {
+        events?.replayInfrastructureError();
+        throw err;
+      }
       return noOutput(`replay failed: ${(err as Error).message}`);
     }
   }
@@ -400,8 +408,12 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
       return;
     }
 
-    log.log(`${tag} re-executing ${record.task_type.tag.toLowerCase()} submission #${a.chain_submission_id}`);
-    const { outputHash, engine } = await reExecute(a, record);
+    const taskType = record.task_type.tag.toLowerCase();
+    log.log(`${tag} re-executing ${taskType} submission #${a.chain_submission_id}`);
+    const startedAt = now();
+    const { outputHash, engine } = await reExecute(a, record).finally(() =>
+      events?.replayFinished(taskType, (now() - startedAt) / 1000)
+    );
     const claimed = hex(record.claimed_output_hash);
     const matched = voteMatches(outputHash, claimed);
     log.log(`${tag}   engine=${engine}`);
@@ -419,9 +431,11 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
         result.result?.unwrap?.();
         return result;
       });
+      events?.voteSent(taskType, matched);
       log.log(`${tag}   attest_replay tx: ${sent.sendTransactionResponse?.hash ?? "(confirmed)"}`);
     } catch (err) {
       const code = /Error\(Contract, #(\d+)\)/.exec((err as Error).message ?? "")?.[1];
+      events?.voteRefused(code ?? "other");
       if (code === "20" || code === "27") {
         // #20 ReexecutorNotActive, #27 ReexecutorNotApproved.
         blockVoting();
@@ -519,18 +533,21 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     clearBlockTimer();
     heartbeat?.start();
 
-    if (!reexecutorId) {
-      await sync();
-    }
-
     let replay_assignments: Assignment[];
     let spot_check_assignments: Assignment[];
+    if (!reexecutorId) {
+      await sync().catch((err) => {
+        events?.pollFailed();
+        throw err;
+      });
+    }
     try {
       ({ replay_assignments, spot_check_assignments } = await api<{
         replay_assignments: Assignment[];
         spot_check_assignments: Assignment[];
       }>(`/v1/reexecutors/${reexecutorId}/assignments`));
     } catch (err) {
+      events?.pollFailed();
       if (isNotRecognised(err)) {
         await resync();
         return;
@@ -538,7 +555,9 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
       throw err;
     }
     // Only after a successful fetch: if `api` throws, nothing is pruned.
-    pruneToListed(new Set([...replay_assignments, ...spot_check_assignments].map((a) => a.chain_submission_id)));
+    const listed = new Set([...replay_assignments, ...spot_check_assignments].map((a) => a.chain_submission_id));
+    pruneToListed(listed);
+    events?.pollSucceeded(listed.size);
     // A sampled spot-check and a full replay are the same job for the worker:
     // re-derive the output, then put a bonded vote on-chain.
     await work([...replay_assignments, ...spot_check_assignments]);
@@ -552,7 +571,10 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     }
     try {
       await api<unknown>(`/v1/reexecutors/${reexecutorId}/heartbeat`, { method: "POST" });
+      events?.heartbeatSent(true);
     } catch (err) {
+      // Every failure is counted; the log reports only the first of a run.
+      events?.heartbeatSent(false);
       if (isNotRecognised(err)) {
         await resync();
         return;
