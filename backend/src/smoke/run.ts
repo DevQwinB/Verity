@@ -441,8 +441,8 @@ const underQuorumScenarios: Record<string, Scenario> = {
     return async () => {
       const d = await expectVerdict(id, "expired_unverified", "window_elapsed", cfg.window_tier_small_s + 360);
       expectNobodySlashed(d);
-      if (!d.challenge.resolved_at || d.challenge.resolution) {
-        throw new Error("expected the challenge to be closed with no resolution");
+      if (!d.challenge.resolved_at || d.challenge.resolution !== "expired") {
+        throw new Error(`expected the challenge to be closed as expired, got resolution=${d.challenge.resolution}`);
       }
     };
   },
@@ -484,7 +484,7 @@ async function main() {
 
   // The rogue is staked and approved but runs no worker, so it is never
   // online — it does not count toward (or against) either profile.
-  const working = ((await call("/v1/reexecutors")) as any[]).filter((r) => r.can_vote && r.online);
+  const working = ((await call("/v1/reexecutors?limit=200")) as any[]).filter((r) => r.can_vote && r.online);
   console.log(`[smoke] ${working.length} re-executor(s) online and able to vote; quorum is ${cfg.quorum_min_reexecutors}; profile '${PROFILE}'`);
   let scenarios: Record<string, Scenario>;
   if (PROFILE === "quorum") {

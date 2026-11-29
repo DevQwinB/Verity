@@ -7,14 +7,14 @@ import { buttonClasses } from "../../components/ui/button";
 import { ReexecutorStatus } from "../../components/reexecutor-status";
 import { Pager, PAGE_SIZE, parsePage } from "../../components/pager";
 import { cn } from "../../lib/utils";
-import { stroopsToXlm, truncateMiddle, formatRelativeTime } from "../../lib/format";
+import { formatRelativeTime, formatUnits, resolveBondAsset, truncateMiddle } from "../../lib/format";
 
 export const metadata: Metadata = { title: "Re-executors" };
 
 export default async function ReexecutorsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<{ page?: string | string[] }>;
 }) {
   const params = await searchParams;
   const page = parsePage(params.page);
@@ -29,10 +29,10 @@ export default async function ReexecutorsPage({
     backendGet<GateConfig>("/v1/config"),
   ]);
   const reexecutors = rows.slice(0, PAGE_SIZE);
+  const asset = resolveBondAsset(config.bond_asset);
 
-  const hrefFor = (nextPage = 1) => {
-    return nextPage > 1 ? `/reexecutors?page=${nextPage}` : "/reexecutors";
-  };
+  const hrefFor = (nextPage: number) =>
+    nextPage > 1 ? `/reexecutors?page=${nextPage}` : "/reexecutors";
 
   return (
     <div className="space-y-6">
@@ -52,7 +52,16 @@ export default async function ReexecutorsPage({
         </Link>
       </div>
 
-      {reexecutors.length === 0 ? (
+      {reexecutors.length === 0 && page > 1 ? (
+        <Card>
+          <CardBody className="py-12 text-center">
+            <p className="text-sm text-text-secondary">There are no re-executors on this page.</p>
+            <Link href="/reexecutors" className="mt-2 inline-block text-sm text-accent underline-offset-2 hover:underline">
+              Back to the first page
+            </Link>
+          </CardBody>
+        </Card>
+      ) : reexecutors.length === 0 ? (
         <Card>
           <CardBody className="py-12 text-center">
             <p className="text-sm text-text-secondary">No account has staked on this deployment yet.</p>
@@ -94,7 +103,9 @@ export default async function ReexecutorsPage({
                     <td className="px-5 py-3">
                       <ReexecutorStatus reexecutor={r} allowlist={config.reexecutor_allowlist} />
                     </td>
-                    <td className="px-5 py-3 text-right font-mono">{stroopsToXlm(r.stake_amount)} XLM</td>
+                    <td className="px-5 py-3 text-right font-mono">
+                      {formatUnits(r.stake_amount, asset.decimals, asset.symbol)}
+                    </td>
                     <td className="px-5 py-3 text-right font-mono">{r.stats.attested}</td>
                     <td className="px-5 py-3 text-right font-mono">{r.stats.missed}</td>
                     <td className="px-5 py-3 text-right font-mono">{r.slashed_count}</td>
@@ -107,7 +118,13 @@ export default async function ReexecutorsPage({
         </Card>
       )}
 
-      <Pager page={page} hasNext={rows.length > PAGE_SIZE} hrefFor={hrefFor} />
+      <Pager
+        page={page}
+        hasNext={rows.length > PAGE_SIZE}
+        hrefFor={hrefFor}
+        previousLabel="Previous"
+        nextLabel="Next"
+      />
     </div>
   );
 }

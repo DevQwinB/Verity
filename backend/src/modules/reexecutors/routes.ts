@@ -5,8 +5,9 @@ import { requireAuth } from "../../auth/plugin.js";
 import { db } from "../../db.js";
 import { env } from "../../config/env.js";
 import { escrowGateFor, escrowGateAsKeeper } from "../../chain/clients.js";
-import { assertGateCall, relaySignedXdr } from "../../chain/rpc.js";
+import { assertGateCall, assertSimulated, buildWithAccountCheck, relaySignedXdr } from "../../chain/rpc.js";
 import { getGateConfig } from "../../chain/config.js";
+import { canCastVote, eligibilityFrom, type VoteEligibility } from "./assignment.js";
 
 const positiveStroops = z.string().regex(/^[1-9]\d*$/, "must be a positive integer amount in stroops");
 
@@ -23,25 +24,34 @@ interface ReexecutorStats {
 
 const NO_STATS: ReexecutorStats = { attested: 0, agreed: 0, disagreed: 0, missed: 0 };
 
-export const reexecutorsQuerySchema = z.object({
+const reexecutorsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
 
-export function buildReexecutorsListQuery(dbInstance: typeof db, limit: number, offset: number) {
+/** The rows the list shows. A row created for a stake transaction that was
+ * never signed is not a re-executor. One that staked and later withdrew or was
+ * slashed is. */
+function listedReexecutors(dbInstance: typeof db) {
   return dbInstance
     .selectFrom("reexecutor")
-    .selectAll()
     .where((eb) =>
       eb.or([
         eb("stake_amount", ">", "0"),
         eb("slashed_count", ">", 0),
         eb("chain_stake_tx_hash", "is not", null),
       ])
-    )
+    );
+}
+
+/** One page of the list. The id comes last in the ordering, so rows with equal
+ * stake and join time cannot move between pages. */
+function buildReexecutorsListQuery(dbInstance: typeof db, limit: number, offset: number) {
+  return listedReexecutors(dbInstance)
+    .selectAll()
     .orderBy("stake_amount", "desc")
-    .orderBy("joined_at")
-    .orderBy("id")
+    .orderBy("joined_at", "asc")
+    .orderBy("id", "asc")
     .limit(limit)
     .offset(offset);
 }
@@ -50,13 +60,11 @@ export function buildReexecutorsListQuery(dbInstance: typeof db, limit: number, 
  * the on-chain outcome of each submission. Only a verdict reached by bonded
  * consensus says anything about whether a vote was right; a window that
  * elapsed does not, so those votes count as attested and nothing more. */
-export async function statsByReexecutor(reexecutorIds?: string | string[]): Promise<Map<string, ReexecutorStats>> {
-  if (Array.isArray(reexecutorIds) && reexecutorIds.length === 0) {
-    return new Map();
-  }
+async function statsByReexecutor(reexecutorIds: string[]): Promise<Map<string, ReexecutorStats>> {
+  if (reexecutorIds.length === 0) return new Map();
   const onRightSide = sql<boolean>`(replay.match and submission.status = 'verified') or (not replay.match and submission.status = 'slashed')`;
   const settledByConsensus = sql<boolean>`replay.status = 'confirmed_onchain' and submission.resolution_method = 'reexecution_consensus' and submission.status in ('verified','slashed')`;
-  let qb = db
+  const rows = await db
     .selectFrom("replay")
     .innerJoin("submission", "submission.id", "replay.submission_id")
     .select([
@@ -66,13 +74,9 @@ export async function statsByReexecutor(reexecutorIds?: string | string[]): Prom
       sql<string>`count(*) filter (where ${settledByConsensus} and not (${onRightSide}))`.as("disagreed"),
       sql<string>`count(*) filter (where replay.status = 'missed')`.as("missed"),
     ])
-    .groupBy("replay.reexecutor_id");
-  if (Array.isArray(reexecutorIds)) {
-    qb = qb.where("replay.reexecutor_id", "in", reexecutorIds);
-  } else if (reexecutorIds) {
-    qb = qb.where("replay.reexecutor_id", "=", reexecutorIds);
-  }
-  const rows = await qb.execute();
+    .where("replay.reexecutor_id", "in", reexecutorIds)
+    .groupBy("replay.reexecutor_id")
+    .execute();
   return new Map(
     rows.map((r) => [
       r.reexecutor_id,
@@ -95,13 +99,13 @@ function loadReexecutor(id: string) {
  * nothing computes it, and a constant is not a reputation. `online` and
  * `can_vote` are derived from real state — the worker's last poll, and the
  * contract's own eligibility rules. */
-function present(row: NonNullable<ReexecutorRow>, stats: ReexecutorStats, allowlist: boolean) {
+function present(row: NonNullable<ReexecutorRow>, stats: ReexecutorStats, rules: VoteEligibility) {
   const { reputation_score: _unused, ...rest } = row;
   const lastSeen = row.last_seen_at ? new Date(row.last_seen_at).getTime() : null;
   return {
     ...rest,
     online: lastSeen !== null && Date.now() - lastSeen < env.REEXECUTOR_LIVENESS_S * 1000,
-    can_vote: row.active && (!allowlist || row.approved),
+    can_vote: canCastVote(row, rules),
     stats,
   };
 }
@@ -121,13 +125,16 @@ export async function reexecutorsRoutes(app: FastifyInstance) {
     const body = z.object({ stake_amount: positiveStroops }).parse(req.body);
     const account = req.stellarAccount!;
 
-    // Build (and simulate) before touching the DB, so a stake the contract
+    // Build and simulate before touching the DB, so a stake the contract
     // would reject never leaves a phantom re-executor row behind.
     const client = escrowGateFor(account);
-    const assembled = await client.register_reexecutor({
-      reexecutor: account,
-      stake_amount: BigInt(body.stake_amount),
-    });
+    const assembled = await buildWithAccountCheck(() =>
+      client.register_reexecutor({
+        reexecutor: account,
+        stake_amount: BigInt(body.stake_amount),
+      })
+    );
+    assertSimulated(assembled);
     const unsignedXdr = assembled.toXDR();
 
     // onConflict, not select-then-insert: a double submit would otherwise
@@ -165,10 +172,13 @@ export async function reexecutorsRoutes(app: FastifyInstance) {
       reply.code(403);
       return { error: "forbidden" };
     }
-    const assembled = await escrowGateFor(row.stellar_account).withdraw_stake({
-      reexecutor: row.stellar_account,
-      amount: BigInt(body.amount),
-    });
+    const assembled = await buildWithAccountCheck(() =>
+      escrowGateFor(row.stellar_account).withdraw_stake({
+        reexecutor: row.stellar_account,
+        amount: BigInt(body.amount),
+      })
+    );
+    assertSimulated(assembled);
     reply.code(201);
     return { reexecutor: row, unsigned_transaction_xdr: assembled.toXDR() };
   });
@@ -238,9 +248,9 @@ export async function reexecutorsRoutes(app: FastifyInstance) {
       .where("slashing_event.reexecutor_id", "=", params.id)
       .orderBy("slashing_event.created_at", "desc")
       .execute();
-    const [stats, cfg] = await Promise.all([statsByReexecutor(params.id), getGateConfig()]);
+    const [stats, cfg] = await Promise.all([statsByReexecutor([params.id]), getGateConfig()]);
     return {
-      reexecutor: present(row, stats.get(row.id) ?? NO_STATS, cfg.reexecutor_allowlist),
+      reexecutor: present(row, stats.get(row.id) ?? NO_STATS, eligibilityFrom(cfg)),
       slashing_events: slashes,
     };
   });
@@ -250,28 +260,24 @@ export async function reexecutorsRoutes(app: FastifyInstance) {
     const limit = query.limit ?? 50;
     const offset = query.offset ?? 0;
 
-    const filtered = db
-      .selectFrom("reexecutor")
-      .where((eb) =>
-        eb.or([
-          eb("stake_amount", ">", "0"),
-          eb("slashed_count", ">", 0),
-          eb("chain_stake_tx_hash", "is not", null),
-        ])
-      );
-
+    // The page and the total are derived from the same filter, so the total
+    // always counts exactly the rows the filter would page through.
     const [rows, { total }] = await Promise.all([
       buildReexecutorsListQuery(db, limit, offset).execute(),
-      filtered.select((eb) => eb.fn.countAll().as("total")).executeTakeFirstOrThrow(),
+      listedReexecutors(db)
+        .select((eb) => eb.fn.countAll().as("total"))
+        .executeTakeFirstOrThrow(),
     ]);
 
+    // Postgres returns count(*) as a bigint string. The body stays a bare
+    // array so existing clients keep working; paging metadata is in headers.
     reply.header("x-total-count", String(Number(total)));
     reply.header("x-limit", String(limit));
     reply.header("x-offset", String(offset));
 
     const ids = rows.map((r) => r.id);
     const [stats, cfg] = await Promise.all([statsByReexecutor(ids), getGateConfig()]);
-    return rows.map((row) => present(row, stats.get(row.id) ?? NO_STATS, cfg.reexecutor_allowlist));
+    return rows.map((row) => present(row, stats.get(row.id) ?? NO_STATS, eligibilityFrom(cfg)));
   });
 
   // Liveness signal that does not depend on the work loop: a worker busy on

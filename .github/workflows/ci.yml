@@ -51,6 +51,11 @@ jobs:
       - run: pnpm --filter @verity/frontend test
       - run: pnpm lint
       - run: pnpm --filter @verity/frontend build
+      - name: Verify backend start script
+        run: |
+          output=$(pnpm --filter @verity/backend start 2>&1 || true)
+          echo "$output"
+          echo "$output" | grep -q "Invalid environment configuration"
 
   images:
     name: Container images build
@@ -122,3 +127,85 @@ jobs:
         run: docker compose config -q
       - name: Validate fleet profile compose config
         run: docker compose --profile fleet config -q
+
+  compose-up:
+    name: Docker Compose stack startup
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      # Only to generate throwaway Stellar keys with the SDK the backend uses.
+      - run: pnpm install --frozen-lockfile
+      # The contract IDs are the shared dev deployment's. Every secret is made
+      # here and gone with the runner.
+      - name: Write a throwaway .env
+        run: |
+          set -euo pipefail
+          field() { jq -er "$1" deployments/testnet.json; }
+          stellar_secret() {
+            pnpm --silent --filter @verity/backend exec node -e \
+              "console.log(require('@stellar/stellar-sdk').Keypair.random().secret())"
+          }
+          gate="$(field .escrow_gate_contract_id)"
+          registry="$(field .zk_verifier_registry_contract_id)"
+          bond_asset="$(field '.bond_asset_sac_address // .native_xlm_sac_address')"
+          keeper="$(stellar_secret)"
+          sep10="$(stellar_secret)"
+          umask 077
+          cat > .env <<EOF
+          ESCROW_GATE_CONTRACT_ID=$gate
+          ZK_VERIFIER_REGISTRY_CONTRACT_ID=$registry
+          BOND_ASSET_CONTRACT_ID=$bond_asset
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          JWT_SECRET=$(openssl rand -hex 32)
+          KEEPER_SECRET_KEY=$keeper
+          SEP10_SIGNING_SECRET=$sep10
+          WEB_AUTH_DOMAIN=127.0.0.1:3001
+          HOME_DOMAIN=127.0.0.1:3001
+          PUBLIC_SCHEME=http
+          DEPLOYMENT_NAME=testnet
+          EOF
+      - name: Build and start postgres, migrate, backend and frontend
+        run: docker compose up -d --build --wait postgres backend frontend
+      - name: Check the migration, the backend and the dashboard
+        run: |
+          set -euo pipefail
+          migrate_exit="$(docker compose ps -a migrate --format '{{.ExitCode}}')"
+          if [ "$migrate_exit" != 0 ]; then
+            echo "::error::migrate exited with '$migrate_exit'"
+            exit 1
+          fi
+          curl -fsS --max-time 10 http://127.0.0.1:3001/health/live
+          echo
+          curl -fsS --max-time 30 -o /dev/null http://127.0.0.1:3000/
+          # /health also asks testnet RPC and answers 503 when that fails, so no
+          # -f here: only the database check fails the job, not a testnet outage.
+          health="$(curl -sS --max-time 60 http://127.0.0.1:3001/health)"
+          echo "/health: $health"
+          if ! jq -e '.checks.database == true' <<<"$health" >/dev/null; then
+            echo "::error::/health does not report a working database"
+            exit 1
+          fi
+      - name: Collect compose logs
+        if: failure()
+        run: |
+          [ -f .env ] || exit 0
+          docker compose ps -a | tee compose.log
+          docker compose logs --no-color | tee -a compose.log
+      - name: Upload compose logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-logs
+          path: compose.log
+          if-no-files-found: ignore
+      - name: Tear down stack
+        if: always()
+        run: |
+          [ -f .env ] || exit 0
+          docker compose down -v
