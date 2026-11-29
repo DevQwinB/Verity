@@ -78,6 +78,16 @@ export function rankBySeed<T extends { stellar_account: string }>(seed: string, 
     .map(({ r }) => r);
 }
 
+/** Drops the submitting agent's own account, which may also be staked as a
+ * re-executor: the contract rejects its vote (AgentCannotAttest), so a seat
+ * given to it is wasted. */
+export function filterEligibleReexecutors<T extends { stellar_account: string }>(
+  rows: T[],
+  excludeAgentId?: string | null
+): T[] {
+  return rows.filter((r) => r.stellar_account !== excludeAgentId);
+}
+
 /**
  * Re-executors that can actually cast a counting vote right now, in this
  * submission's deterministic order: staked at or above the contract's live
@@ -93,7 +103,7 @@ export function rankBySeed<T extends { stellar_account: string }>(seed: string, 
  * numeric (never as text, never through a JS number). canCastVote() re-checks
  * each row with the same rule so the two can never drift apart.
  */
-async function rankedLiveReexecutors(seed: string, rules: VoteEligibility) {
+async function rankedLiveReexecutors(seed: string, rules: VoteEligibility, agentId: string) {
   let qb = db
     .selectFrom("reexecutor")
     .select(["id", "stellar_account", "active", "approved", "stake_amount"])
@@ -102,7 +112,7 @@ async function rankedLiveReexecutors(seed: string, rules: VoteEligibility) {
     .where("last_seen_at", ">", sql<Date>`now() - (${env.REEXECUTOR_LIVENESS_S} || ' seconds')::interval`);
   if (rules.allowlist) qb = qb.where("approved", "=", true);
   const live = (await qb.execute()).filter((r) => canCastVote(r, rules));
-  return rankBySeed(seed, live);
+  return rankBySeed(seed, filterEligibleReexecutors(live, agentId));
 }
 
 /** Adds up to `count` re-executors who hold no row yet in `table` for this
@@ -112,7 +122,8 @@ async function assignNext(
   submissionId: string,
   seed: string,
   rules: VoteEligibility,
-  count: number
+  count: number,
+  agentId: string
 ): Promise<number> {
   if (count <= 0) return 0;
   const taken = new Set(
@@ -120,7 +131,7 @@ async function assignNext(
       await db.selectFrom(table).select("reexecutor_id").where("submission_id", "=", submissionId).execute()
     ).map((row) => row.reexecutor_id)
   );
-  const next = (await rankedLiveReexecutors(seed, rules)).filter((r) => !taken.has(r.id)).slice(0, count);
+  const next = (await rankedLiveReexecutors(seed, rules, agentId)).filter((r) => !taken.has(r.id)).slice(0, count);
   for (const r of next) {
     if (table === "replay") {
       await db
@@ -157,6 +168,8 @@ export async function assignReplayJobs(params: {
   submissionId: string;
   chainSubmissionId: string;
   taskType: TaskType;
+  /** The submitting account, which is never assigned its own work. */
+  agentId: string;
   /** Force a full replay quorum even for a retrieval task — used when a
    * spot-check mismatches or a challenge is opened, where a single sampled
    * vote can never reach on-chain consensus on its own. */
@@ -174,9 +187,9 @@ export async function assignReplayJobs(params: {
       .where("status", "!=", "missed")
       .executeTakeFirst();
     const want = replayWantCount(quorum, env.REPLAY_OVERASSIGN, Number(held?.count ?? 0));
-    await assignNext("replay", params.submissionId, seed, eligibility, want);
+    await assignNext("replay", params.submissionId, seed, eligibility, want, params.agentId);
   } else {
-    await assignNext("spot_check", params.submissionId, seed, eligibility, 1);
+    await assignNext("spot_check", params.submissionId, seed, eligibility, 1, params.agentId);
   }
 }
 
@@ -201,6 +214,7 @@ export async function escalateToFullReplay(submissionId: string) {
     submissionId: sub.id,
     chainSubmissionId: sub.chain_submission_id,
     taskType: sub.task_type,
+    agentId: sub.agent_id,
     fullQuorum: true,
   });
 }
@@ -232,7 +246,7 @@ export async function escalateAgentPendingSubmissions(agentId: string, exceptSub
 export async function topUpAssignments(): Promise<number> {
   const open = await db
     .selectFrom("submission")
-    .select(["id", "chain_submission_id", "task_type", "status", "full_replay_requested_at"])
+    .select(["id", "chain_submission_id", "task_type", "status", "full_replay_requested_at", "agent_id"])
     .where("status", "in", ["pending", "disputed"])
     .where("chain_submission_id", "is not", null)
     // Once the window has closed on an unchallenged submission the sweep
@@ -264,7 +278,7 @@ export async function topUpAssignments(): Promise<number> {
 
     if (needsFullQuorum(sub)) {
       const working = Number(replays?.confirmed ?? 0) + Number(replays?.fresh ?? 0);
-      added += await assignNext("replay", sub.id, seed, eligibility, quorum - working);
+      added += await assignNext("replay", sub.id, seed, eligibility, quorum - working, sub.agent_id);
       continue;
     }
 
@@ -278,7 +292,7 @@ export async function topUpAssignments(): Promise<number> {
       .where("submission_id", "=", sub.id)
       .executeTakeFirst();
     if (Number(spot?.answered ?? 0) === 0 && Number(spot?.fresh ?? 0) === 0) {
-      added += await assignNext("spot_check", sub.id, seed, eligibility, 1);
+      added += await assignNext("spot_check", sub.id, seed, eligibility, 1, sub.agent_id);
     }
   }
   return added;

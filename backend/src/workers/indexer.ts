@@ -521,6 +521,7 @@ export async function handleEvent(
 
 export interface AdoptableSubmission {
   id: string;
+  agent_id: string;
   task_type: TaskType;
   escrow_value: string | null;
   min_challenger_bond: string | null;
@@ -562,6 +563,7 @@ export async function adoptSubmission(
     submissionId: row.id,
     chainSubmissionId,
     taskType: row.task_type,
+    agentId: row.agent_id,
   });
 }
 
