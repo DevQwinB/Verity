@@ -446,6 +446,12 @@ export async function handleEvent(
       break;
     }
 
+    // Published for integrators; nothing in the database mirrors them yet.
+    case "config_updated":
+    case "attestation_lock_released":
+    case "bond_settled":
+      break;
+
     case "slashed": {
       const chainSubmissionId = String(topic[1]);
       const v = value as { reexecutor: string; amount: bigint };
