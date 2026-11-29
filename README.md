@@ -457,7 +457,7 @@ call it was built for.
 | Endpoint | Auth | Purpose |
 |---|---|---|
 | `GET /auth?account=G…` | — | SEP-10 challenge: `{ transaction, network_passphrase }` |
-| `POST /auth` | — | signed challenge in, `{ token }` out (400 `{ error }` on failure) |
+| `POST /auth` | — | signed challenge in, `{ token }` out (400 `{ error }` on failure, 503 if the account cannot be read from the RPC) |
 | `GET /health`, `/health/live` | — | readiness (DB, RPC, indexer) / liveness |
 | `GET /v1/config` | — | the contract's live rules |
 | `POST /v1/artifacts` | Bearer | upload a content-addressed artifact |
@@ -489,10 +489,21 @@ call it was built for.
 
 `GET /auth?account=G…` returns a SEP-10 challenge transaction (valid for
 300 seconds) plus `network_passphrase`; sign it and `POST /auth` with
-`{ transaction }` to get `{ token }`. Send `Authorization: Bearer <token>`
-on the routes marked above. The JWT lasts **1 hour** and carries the account
-as `sub`; a missing header is 401 `{ "error": "missing bearer token" }` and a
-bad or expired token 401 `{ "error": "invalid or expired token" }`.
+`{ transaction }` to get `{ token }`.
+
+For an account that exists on the ledger, the signatures on the challenge must
+add up to its medium threshold using its on-chain ed25519 signers (at least 1
+when the threshold is 0), so a revoked master key (weight 0) cannot sign in and
+a multisig account signs in with enough of its signers. An account that does
+not exist yet is verified against its own master key. Failing either is 400
+`{ error }`. If the Soroban RPC cannot be read, the answer is 503 `{ error }`
+and no token is issued.
+
+Send `Authorization: Bearer <token>`
+on the routes marked above. The JWT lasts
+**1 hour** and carries the account as `sub`; a missing header is 401
+`{ "error": "missing bearer token" }` and a bad or expired token 401
+`{ "error": "invalid or expired token" }`.
 `GET /.well-known/stellar.toml` advertises the auth endpoint and signing key.
 `GET /auth`, `POST /auth`, and `OPTIONS /auth` send `Access-Control-Allow-Origin: *`
 so browser wallets can complete SEP-10 directly from third-party origins.
