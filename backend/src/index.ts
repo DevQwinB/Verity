@@ -4,7 +4,7 @@ import { escrowGateAsKeeper } from "./chain/clients.js";
 import { env } from "./config/env.js";
 import { db } from "./db.js";
 import { assertRpcNetwork, server } from "./chain/rpc.js";
-import { startIndexer } from "./workers/indexer.js";
+import { startIndexer, waitForInFlightFinalizes } from "./workers/indexer.js";
 import { startScheduler } from "./workers/scheduler.js";
 import { assertContractMatch } from "./workers/contract-guard.js";
 
@@ -51,6 +51,12 @@ async function main() {
     app.log.info(`${signal} received, shutting down`);
     for (const worker of workers) worker.stop();
     await app.close().catch((err) => app.log.error(err));
+    // Bounded: a container gets ten seconds to stop. What is cut off here is
+    // retried by the scheduler after the restart.
+    const unfinished = await waitForInFlightFinalizes(8_000);
+    if (unfinished.length > 0) {
+      app.log.warn(`shutting down with early finalize still running for submission(s) ${unfinished.join(", ")}`);
+    }
     await db.destroy().catch((err) => app.log.error(err));
     process.exit(0);
   };
