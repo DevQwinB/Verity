@@ -90,26 +90,25 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
   /** Asks the server who is signed in, and applies the answer unless the
    * session has changed here in the meantime. */
-  const checkSession = useCallback(async () => {
+  const checkSession = useCallback(() => {
     const asked = generation.current;
-    let session: SessionClaims | null = null;
-    try {
-      session = await getSession();
-    } catch {
+    getSession()
       // A failed check says nothing about a session already known.
-    }
-    if (asked !== generation.current) return;
-    if (session?.account) {
-      startSession(session.account, session.expires_in_ms);
-    } else if (accountRef.current === null) {
-      setRestoring(false);
-    } else if (session) {
-      endSession(SESSION_EXPIRED_PROBLEM);
-    }
+      .catch((): SessionClaims | null => null)
+      .then((session) => {
+        if (asked !== generation.current) return;
+        if (session?.account) {
+          startSession(session.account, session.expires_in_ms);
+        } else if (accountRef.current === null) {
+          setRestoring(false);
+        } else if (session) {
+          endSession(SESSION_EXPIRED_PROBLEM);
+        }
+      });
   }, [startSession, endSession]);
 
   useEffect(() => {
-    void checkSession();
+    checkSession();
     getConfig()
       .then((cfg) => {
         if (cfg.network_passphrase) setNetworkPassphrase(cfg.network_passphrase);
@@ -138,7 +137,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (restoring) return;
     const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") void checkSession();
+      if (document.visibilityState === "visible") checkSession();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
