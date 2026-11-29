@@ -377,5 +377,5 @@ setting of its own.
 - It is Stellar testnet. The XLM has no value, the contracts are unaudited.
 - Stake is free on testnet, which is why the voter set is admin-approved.
   That is a real admin power: you decide who may vote. You cannot set a verdict.
-- Webhooks are delivered once, with no retry.
+- Webhook delivery gives up after 8 attempts, about two hours.
 - Artifacts live on one host's disk.

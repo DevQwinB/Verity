@@ -249,7 +249,8 @@ These are stated in the README; they shape what is safe to change.
 - One backend instance runs the indexer and keeper. Do not add a second with
   workers on.
 - Artifacts live on the backend's local disk.
-- Webhooks are delivered once with no retry.
+- Webhook delivery gives up after 8 attempts (about two hours of exponential
+  backoff); there is no delivery-history API.
 - Assignment is uniform, not stake-weighted, and only picks online workers.
 - Only `deterministic` and `retrieval` tasks are accepted. `submit()` rejects
   `unverifiable` with `InvalidTaskType`: Phase 1 has no verification path for

@@ -760,15 +760,17 @@ An application-level address check is not network isolation: operators should
 also enforce outbound egress filtering on the host for the backend and
 re-executor workers.
 
-**Delivery is best-effort: one attempt, no retry.** A delivery times out
-after 5 seconds. HTTP 2xx counts as delivered; other responses, timeouts,
-redirects, and transport failures count as failed. The backend records
-delivery attempts internally but provides no delivery-history API.
-Deliveries run in the background after the verdict is recorded and never
-block verdict handling. Failed HTTP responses and transport errors are
-recorded in `webhook_delivery` and logged by the dispatcher; a delivery still
-in flight when the process exits stays `pending`.
-No delivery to a receiver is guaranteed.
+**Delivery is best-effort, with retries.** A delivery times out after 5
+seconds and counts as delivered only on HTTP 2xx. Timeouts, transport errors,
+5xx, 408 and 429 are retried up to 8 attempts in total, waiting 1, 2, 4, 8, 16,
+32 and then 64 minutes between them (about two hours); other 4xx answers and
+redirects are final. Every attempt keeps the same `x-verity-delivery` id, is
+signed with a fresh timestamp, and re-runs the address check. Inactive
+subscriptions are not retried. Retries run on the backend's workers
+(`RUN_WORKERS`); a delivery that was still `pending` when the process exited is
+picked up once it is 5 minutes old. The backend records attempts internally but
+provides no delivery-history API. Sending happens after the verdict is recorded
+and never blocks it. No delivery to a receiver is guaranteed.
 
 
 ### Verify an attestation
@@ -920,7 +922,7 @@ full tally.
   schema is not published.
 - **False-accept rate** needs a manual audit sample and is reported as `null`.
 - **One backend instance** runs the indexer and keeper; artifacts are on its
-  local disk; webhooks are delivered once with no retry.
+  local disk; webhook retries stop after 8 attempts, about two hours.
 - **Containers.** CI builds the three images, and its `compose-up` job starts
   Postgres, the migration, the backend and the dashboard from
   `docker-compose.yml` with throwaway keys against the dev deployment's
