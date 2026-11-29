@@ -45,7 +45,7 @@ Every verdict records how it was reached, and the dashboard shows it:
 
 Anyone can open a bonded challenge inside the window. If the challenge is
 upheld, the challenger gets their bond back plus 20% of the agent's, and the
-rest of the agent's bond goes to the admin/treasury account. If it is rejected,
+rest of the agent's bond goes to the treasury. If it is rejected,
 the challenger's bond goes to the agent. The agent cannot challenge its own
 submission: the contract refuses the address that submitted. It cannot tell
 when a different address belongs to the same agent, so that is not prevented
@@ -384,9 +384,21 @@ configured by its constructor in the same transaction that deploys it. If the
 interface changes, regenerate the TypeScript bindings under
 `backend/src/chain/generated/` with `scripts/generate_bindings.sh`.
 
-The admin (the deploying account) can change the configuration future
-submissions use, and decides which staked accounts may vote while
-`reexecutor_allowlist` is on. It cannot set, change or override a verdict.
+The admin (the deploying account, until it hands the role on) can change the
+configuration future submissions use, and decides which staked accounts may
+vote while `reexecutor_allowlist` is on. It cannot set, change or override a
+verdict.
+
+The admin role moves in two steps. The admin calls `propose_admin` with the new
+address, and that address calls `accept_admin`. Nothing changes until it
+accepts, so a mistyped address cannot take the role. ZkVerifierRegistry has the
+same two calls.
+
+Forfeited agent bonds and slashed stake are paid to the treasury. It starts as
+the admin, the admin changes it with `set_treasury`, and it does not move when
+the admin role does. It has to be an account that can receive the bond asset:
+a settlement that cannot pay it fails. See
+[docs/DEPLOY.md](docs/DEPLOY.md) for the commands.
 
 ### Gating a marketplace's escrow
 
@@ -395,7 +407,8 @@ bounty and pays it only on Verity's verdict. It is not deployed. Each escrow
 names its own SEP-41 token, so a bounty can be held in USDC while EscrowGate
 keeps taking bonds in its own asset:
 
-1. The poster calls `create_escrow(poster, payee, token, amount, escrow_value)`.
+1. The poster calls
+   `create_escrow(poster, payee, token, amount, escrow_value, deadline)`.
    `token` and `amount` are the payment: for 250 USDC, the USDC asset contract
    and `2_500_000_000` (a classic asset has seven decimals). `escrow_value` is
    not a payment. It is the value the payee must declare to EscrowGate for this
@@ -410,6 +423,13 @@ keeps taking bonds in its own asset:
    It refuses a submission by another agent, for another escrow, or declaring
    another `escrow_value`. `verified` pays the `amount` of `token` to the payee;
    `slashed` and `expired_unverified` return it to the poster.
+
+`deadline` is a ledger timestamp and must be in the future. `release()` keeps
+working after it. If the payee never delivers, the poster can call
+`refund_expired(escrow_id)` once the deadline plus a two-challenge-window grace
+period has passed: the grace period keeps work already under verification at
+the deadline from being cut off. A refund is final, and a later `release()` is
+a no-op.
 
 **Trustlines.** A classic asset's contract cannot pay an account that has no
 trustline to the asset. If the payee has no USDC trustline, `release` fails as a
@@ -829,7 +849,8 @@ full tally.
   committed on-chain; the function is stored by hash but not committed. A
   verdict means "consistent with the artifacts the agent declared".
 - **No escrow is gated yet.** `example-marketplace-escrow` shows the
-  integration but is not deployed; `escrow_value` is declared by the agent.
+  integration, including a poster deadline and refund, but is not deployed;
+  `escrow_value` is declared by the agent.
 - **Voter set.** Stake is free on testnet, so an open voter set could be
   captured at no cost. Deployments here run with `reexecutor_allowlist` on:
   the admin approves which staked accounts may vote.
