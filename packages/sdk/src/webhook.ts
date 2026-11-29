@@ -9,10 +9,11 @@ export interface VerifyWebhookOptions {
 }
 
 export interface WebhookMessage<T = unknown> {
-  id: string;
+  /** The signed body is exactly `{ event, data }`. */
   event: string;
   data: T;
-  created_at: string;
+  /** From the signed `x-verity-delivery` header: use it to deduplicate. */
+  deliveryId: string;
 }
 
 /**
@@ -75,5 +76,6 @@ export function verifyWebhook<T = unknown>(opts: VerifyWebhookOptions): WebhookM
     throw new Error("Invalid webhook signature");
   }
 
-  return JSON.parse(rawBuffer.toString("utf8")) as WebhookMessage<T>;
+  const body = JSON.parse(rawBuffer.toString("utf8")) as { event: string; data: T };
+  return { event: body.event, data: body.data, deliveryId };
 }

@@ -30,12 +30,15 @@ export interface AttestationPayload {
   issued_at: string;
 }
 
+/** GET /v1/submissions/:id/attestation */
 export interface Attestation {
   payload: AttestationPayload;
   canonical: string;
   signature: string;
   signature_algorithm: string;
+  /** What the response claims. Never the signer to trust. */
   signer: string;
+  delivered_to?: string | null;
   issued_at: string;
 }
 
@@ -74,7 +77,7 @@ export function verifyAttestation(
     throw new Error("Attestation signer does not match payload attestor account");
   }
 
-  const key = Keypair.fromPublicKey(att.signer);
+  const key = Keypair.fromPublicKey(opts.trustedSigner);
   const signature = Buffer.from(att.signature, "base64");
   const message = Buffer.from(att.canonical, "utf8");
 

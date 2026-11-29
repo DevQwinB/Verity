@@ -32,47 +32,29 @@ function createValidHeaders(
   };
 }
 
-test("verifyWebhook successfully verifies valid webhook with string body", () => {
-  const payload = {
-    id: "deliv-1",
-    event: "submission.verified",
-    data: { submission_id: "sub-123", status: "verified" },
-    created_at: new Date().toISOString(),
-  };
-  const rawBody = JSON.stringify(payload);
-  const { headers } = createValidHeaders(rawBody);
+// The dispatcher signs and sends exactly `{ event, data }`
+// (backend/src/modules/webhooks/dispatcher.ts).
+const delivered = { event: "submission.verified", data: { submission_id: "sub-123", status: "verified" } };
 
-  const result = verifyWebhook({
-    rawBody,
-    headers,
-    secret: SECRET,
+for (const asBuffer of [false, true]) {
+  test(`verifyWebhook returns the event, data and delivery id (${asBuffer ? "Buffer" : "string"} body)`, () => {
+    const text = JSON.stringify(delivered);
+    const rawBody = asBuffer ? Buffer.from(text) : text;
+    const { headers, deliveryId } = createValidHeaders(rawBody);
+    assert.deepEqual(verifyWebhook({ rawBody, headers, secret: SECRET }), { ...delivered, deliveryId });
   });
+}
 
-  assert.deepEqual(result, payload);
-});
-
-test("verifyWebhook successfully verifies valid webhook with Buffer body", () => {
-  const payload = {
-    id: "deliv-2",
-    event: "submission.verified",
-    data: { submission_id: "sub-456" },
-    created_at: new Date().toISOString(),
-  };
-  const rawBody = Buffer.from(JSON.stringify(payload), "utf8");
-  const { headers } = createValidHeaders(rawBody);
-
-  const result = verifyWebhook({
-    rawBody,
-    headers,
-    secret: SECRET,
-  });
-
-  assert.deepEqual(result, payload);
+test("verifyWebhook refuses a changed body", () => {
+  const { headers } = createValidHeaders(JSON.stringify(delivered));
+  assert.throws(
+    () => verifyWebhook({ rawBody: JSON.stringify({ ...delivered, event: "submission.slashed" }), headers, secret: SECRET }),
+    /Invalid webhook signature/
+  );
 });
 
 test("verifyWebhook works with custom now timestamp", () => {
-  const payload = { id: "1", event: "test", data: {}, created_at: "" };
-  const rawBody = JSON.stringify(payload);
+  const rawBody = JSON.stringify(delivered);
   const baseTime = 1700000000;
   const deliveryId = "deliv-123";
   const sig = createHmac("sha256", SECRET)
@@ -91,7 +73,7 @@ test("verifyWebhook works with custom now timestamp", () => {
     now: baseTime + 10,
   });
 
-  assert.deepEqual(result, payload);
+  assert.deepEqual(result, { ...delivered, deliveryId });
 });
 
 test("verifyWebhook throws if secret is under 8 characters", () => {

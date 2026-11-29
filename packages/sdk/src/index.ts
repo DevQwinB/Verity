@@ -18,4 +18,8 @@ export {
   type ArtifactUploadResult,
   type SubmissionParams,
   type SubmissionResult,
+  type SubmissionStatus,
+  type Submission,
+  type SubmissionDetail,
+  type WaitOptions,
 } from "./client.js";

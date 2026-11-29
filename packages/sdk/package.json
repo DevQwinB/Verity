@@ -1,7 +1,8 @@
 {
   "name": "@verity/sdk",
   "version": "0.1.0",
-  "description": "Official TypeScript SDK for submitting work and verifying verdicts with Verity EscrowGate on Stellar",
+  "private": true,
+  "description": "TypeScript library for submitting work and verifying verdicts with Verity EscrowGate on Stellar",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -15,8 +16,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc",
-    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
     "test": "tsx --test \"src/**/*.test.ts\""
   },
   "dependencies": {
