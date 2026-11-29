@@ -31,7 +31,14 @@ Object.assign(process.env, {
 import { HttpError } from "../../http-error.js";
 import { ZodError } from "zod";
 
-const { marketplacesRoutes, WEBHOOK_EVENTS, createWebhookBody } = await import("./routes.js");
+const {
+  marketplacesRoutes,
+  marketplaceBodySchema,
+  findOrCreateMarketplaceForAccount,
+  WEBHOOK_EVENTS,
+  createWebhookBody,
+} = await import("./routes.js");
+const { db } = await import("../../db.js");
 const { issueJwt } = await import("../../auth/sep10.js");
 
 class MockDriver {
@@ -268,4 +275,101 @@ test("createWebhookBody rejects unknown event names and empty event lists", () =
     createWebhookBody.parse({ ...validBase, events: ["submission.unknown"] })
   );
   assert.throws(() => createWebhookBody.parse({ ...validBase, events: [] }));
+});
+
+/** A marketplace table with the two upserts the routes issue against it: a
+ * rename (do update) and a find-or-create (do nothing). */
+function createMarketplaceStore() {
+  const rows = new Map<string, { id: string; stellar_account: string; name: string }>();
+  const database = createMockDb(async (q) => {
+    if (q.sql.startsWith('insert into "marketplace"')) {
+      const [account, name] = q.parameters as string[];
+      const existing = rows.get(account);
+      if (!existing) {
+        const row = { id: marketplaceId, stellar_account: account, name };
+        rows.set(account, row);
+        return { rows: [q.sql.includes("xmax = 0") ? { ...row, created: true } : { ...row }] };
+      }
+      if (q.sql.includes("do nothing")) return { rows: [] };
+      assert.match(q.sql, /on conflict \("stellar_account"\) do update set "name"/);
+      existing.name = q.parameters[2] as string;
+      return { rows: [{ ...existing, created: false }] };
+    }
+    if (q.sql.includes('from "marketplace"')) {
+      const row = rows.get(q.parameters[0] as string);
+      return { rows: row ? [{ ...row }] : [] };
+    }
+    throw new Error(`unexpected query: ${q.sql}`);
+  });
+  return { rows, database };
+}
+
+function postName(app: ReturnType<typeof Fastify>, account: string, name: string) {
+  return app.inject({
+    method: "POST",
+    url: "/v1/marketplaces",
+    headers: { authorization: `Bearer ${issueJwt(account)}` },
+    payload: { name },
+  });
+}
+
+test("marketplaceBodySchema trims the name and bounds it to 1-100 characters", () => {
+  assert.equal(marketplaceBodySchema.parse({ name: "   trimmed name   " }).name, "trimmed name");
+  assert.equal(marketplaceBodySchema.parse({ name: "a".repeat(100) }).name, "a".repeat(100));
+
+  for (const body of [{ name: "" }, { name: "    " }, { name: "a".repeat(101) }, {}]) {
+    assert.equal(marketplaceBodySchema.safeParse(body).success, false);
+  }
+});
+
+test("POST /v1/marketplaces creates (201), renames (200), and later work keeps the name", async () => {
+  const { database } = createMarketplaceStore();
+  const app = createApp(database);
+  const account = owner.publicKey();
+
+  assert.equal((await postName(app, account, "   ")).statusCode, 400);
+  assert.equal((await postName(app, account, "a".repeat(101))).statusCode, 400);
+
+  const created = await postName(app, account, "  My Initial Store  ");
+  assert.equal(created.statusCode, 201);
+  assert.equal(created.json().name, "My Initial Store");
+  assert.equal(created.json().stellar_account, account);
+  assert.equal("created" in created.json(), false);
+
+  const renamed = await postName(app, account, "Renamed Marketplace");
+  assert.equal(renamed.statusCode, 200);
+  assert.equal(renamed.json().name, "Renamed Marketplace");
+  assert.equal(renamed.json().id, created.json().id);
+  assert.equal("created" in renamed.json(), false);
+
+  const afterWork = await findOrCreateMarketplaceForAccount(account, database);
+  assert.equal(afterWork.name, "Renamed Marketplace");
+});
+
+test("an auto-created marketplace can be renamed (200) and submitting work does not reset it", async () => {
+  const { database } = createMarketplaceStore();
+  const app = createApp(database);
+  const account = owner.publicKey();
+
+  assert.equal((await findOrCreateMarketplaceForAccount(account, database)).name, account);
+
+  const renamed = await postName(app, account, "Custom Name");
+  assert.equal(renamed.statusCode, 200);
+  assert.equal(renamed.json().name, "Custom Name");
+
+  assert.equal((await findOrCreateMarketplaceForAccount(account, database)).name, "Custom Name");
+});
+
+test("POST /v1/marketplaces works when registered as app.ts registers it", async (t) => {
+  // No options: Fastify passes {} to the plugin, which must then use the real db.
+  const { database } = createMarketplaceStore();
+  t.mock.method(db, "insertInto", database.insertInto.bind(database));
+  t.mock.method(db, "selectFrom", database.selectFrom.bind(database));
+  const app = Fastify();
+  app.register(marketplacesRoutes);
+
+  const res = await postName(app, owner.publicKey(), "Registered");
+
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.json().name, "Registered");
 });

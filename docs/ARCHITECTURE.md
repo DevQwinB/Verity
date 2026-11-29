@@ -146,6 +146,10 @@ The indexer (`backend/src/workers/indexer.ts`) mirrors on-chain contract events 
 
 ### Re-executor agent (`reexecutor-agent/src/`)
 
+`worker.ts` holds every voting decision and takes its dependencies as
+arguments, so it is tested with fakes; `index.ts` only reads the environment,
+logs in, builds the contract client and runs the loop.
+
 Each agent holds one staked account's secret key and loops:
 
 1. Log in over SEP-10, poll `GET /v1/reexecutors/:id/assignments`. Polling is
