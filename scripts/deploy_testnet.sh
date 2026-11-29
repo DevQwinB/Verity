@@ -20,6 +20,10 @@
 #   --mainnet-i-have-read-docs-MAINNET
 #                       required alongside VERITY_NETWORK=mainnet
 #   VERITY_GATE_CONFIG  full EscrowGate ConfigRecord JSON, to override defaults
+#   VERITY_ATTESTATION_PUBLIC_KEY
+#                       G-address of the backend's ATTESTATION_SIGNING_SECRET,
+#                       recorded as attestation_public_key. Leave unset when the
+#                       backend has no separate key: the keeper signs then
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -65,6 +69,21 @@ case "$NETWORK" in
     exit 2
     ;;
 esac
+
+# Checked before anything is deployed. Attestation verifiers pin the recorded
+# key, so a wrong one is worse than none. The value is never echoed: someone may
+# paste the secret key here by mistake.
+ATTESTATION_PUBLIC_KEY="${VERITY_ATTESTATION_PUBLIC_KEY:-}"
+if [ -n "$ATTESTATION_PUBLIC_KEY" ]; then
+  if ! [[ "$ATTESTATION_PUBLIC_KEY" =~ ^G[A-Z2-7]{55}$ ]]; then
+    echo "FATAL: VERITY_ATTESTATION_PUBLIC_KEY must be a Stellar public key (G...)." >&2
+    exit 2
+  fi
+elif [ -n "${ATTESTATION_SIGNING_SECRET:-}" ]; then
+  echo "FATAL: ATTESTATION_SIGNING_SECRET is set, so the keeper will not sign attestations." >&2
+  echo "       Set VERITY_ATTESTATION_PUBLIC_KEY to that key's G-address so it is recorded." >&2
+  exit 2
+fi
 
 if [ -f "$DEPLOY_JSON" ] && [ "$FORCE" != 1 ]; then
   echo "FATAL: $DEPLOY_JSON already exists." >&2
@@ -254,6 +273,7 @@ if [ "$DEPLOYMENT" = testnet ]; then
 fi
 
 KEEPER_ADDR=$(stellar keys address "$KEEPER")
+ATTESTATION_ADDR="${ATTESTATION_PUBLIC_KEY:-$KEEPER_ADDR}"
 
 cat > "$DEPLOY_JSON.tmp" <<EOF
 {
@@ -270,6 +290,7 @@ cat > "$DEPLOY_JSON.tmp" <<EOF
   "native_xlm_sac_address": "$NATIVE_SAC",
   "deployer_public_key": "$DEPLOYER_ADDR",
   "keeper_public_key": "$KEEPER_ADDR",
+  "attestation_public_key": "$ATTESTATION_ADDR",
 ${CHALLENGER_JSON}  "bootstrap_reexecutors": $BOOTSTRAP_JSON,
   "deployed_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }

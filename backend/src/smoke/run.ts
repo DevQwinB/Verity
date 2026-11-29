@@ -702,7 +702,7 @@ async function main() {
 
   // The rogue is staked and approved but runs no worker, so it is never
   // online — it does not count toward (or against) either profile.
-  const working = ((await call("/v1/reexecutors")) as any[]).filter((r) => r.can_vote && r.online);
+  const working = ((await call("/v1/reexecutors?limit=200")) as any[]).filter((r) => r.can_vote && r.online);
   console.log(`[smoke] ${working.length} re-executor(s) online and able to vote; quorum is ${cfg.quorum_min_reexecutors}; profile '${PROFILE}'`);
   let scenarios: Record<string, Scenario>;
   if (PROFILE === "quorum") {

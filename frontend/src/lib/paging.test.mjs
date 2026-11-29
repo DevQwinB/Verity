@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parsePage, PAGE_SIZE, MAX_PAGE } from "./paging.ts";
+import { parsePage, readAllPages, PAGE_SIZE, MAX_PAGE, MAX_LIMIT } from "./paging.ts";
 
 describe("paging constants", () => {
   it("exports PAGE_SIZE as 25", () => {
@@ -66,5 +66,30 @@ describe("parsePage edge cases", () => {
     assert.equal(parsePage(String(MAX_PAGE + 1)), 1);
     assert.equal(parsePage(String(Number.MAX_SAFE_INTEGER)), 1);
     assert.equal(parsePage("999999999999999999999"), 1);
+  });
+});
+
+describe("readAllPages", () => {
+  const listOf = (count) => {
+    const offsets = [];
+    const fetchPage = async (limit, offset) => {
+      offsets.push(offset);
+      return Array.from({ length: Math.max(0, Math.min(limit, count - offset)) }, (_, i) => offset + i);
+    };
+    return { offsets, fetchPage };
+  };
+
+  it("reads past the backend's largest page", async () => {
+    const { offsets, fetchPage } = listOf(MAX_LIMIT * 2 + 3);
+    const all = await readAllPages(fetchPage);
+    assert.equal(all.length, MAX_LIMIT * 2 + 3);
+    assert.equal(new Set(all).size, all.length);
+    assert.deepEqual(offsets, [0, MAX_LIMIT, MAX_LIMIT * 2]);
+  });
+
+  it("stops after one read for a short list", async () => {
+    const { offsets, fetchPage } = listOf(3);
+    assert.equal((await readAllPages(fetchPage)).length, 3);
+    assert.deepEqual(offsets, [0]);
   });
 });
