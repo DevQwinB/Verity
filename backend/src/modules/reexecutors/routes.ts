@@ -24,14 +24,47 @@ interface ReexecutorStats {
 
 const NO_STATS: ReexecutorStats = { attested: 0, agreed: 0, disagreed: 0, missed: 0 };
 
+const reexecutorsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+/** The rows the list shows. A row created for a stake transaction that was
+ * never signed is not a re-executor. One that staked and later withdrew or was
+ * slashed is. */
+function listedReexecutors(dbInstance: typeof db) {
+  return dbInstance
+    .selectFrom("reexecutor")
+    .where((eb) =>
+      eb.or([
+        eb("stake_amount", ">", "0"),
+        eb("slashed_count", ">", 0),
+        eb("chain_stake_tx_hash", "is not", null),
+      ])
+    );
+}
+
+/** One page of the list. The id comes last in the ordering, so rows with equal
+ * stake and join time cannot move between pages. */
+function buildReexecutorsListQuery(dbInstance: typeof db, limit: number, offset: number) {
+  return listedReexecutors(dbInstance)
+    .selectAll()
+    .orderBy("stake_amount", "desc")
+    .orderBy("joined_at", "asc")
+    .orderBy("id", "asc")
+    .limit(limit)
+    .offset(offset);
+}
+
 /** A re-executor's track record, counted from its recorded assignments and
  * the on-chain outcome of each submission. Only a verdict reached by bonded
  * consensus says anything about whether a vote was right; a window that
  * elapsed does not, so those votes count as attested and nothing more. */
-async function statsByReexecutor(reexecutorId?: string): Promise<Map<string, ReexecutorStats>> {
+async function statsByReexecutor(reexecutorIds: string[]): Promise<Map<string, ReexecutorStats>> {
+  if (reexecutorIds.length === 0) return new Map();
   const onRightSide = sql<boolean>`(replay.match and submission.status = 'verified') or (not replay.match and submission.status = 'slashed')`;
   const settledByConsensus = sql<boolean>`replay.status = 'confirmed_onchain' and submission.resolution_method = 'reexecution_consensus' and submission.status in ('verified','slashed')`;
-  let qb = db
+  const rows = await db
     .selectFrom("replay")
     .innerJoin("submission", "submission.id", "replay.submission_id")
     .select([
@@ -41,9 +74,9 @@ async function statsByReexecutor(reexecutorId?: string): Promise<Map<string, Ree
       sql<string>`count(*) filter (where ${settledByConsensus} and not (${onRightSide}))`.as("disagreed"),
       sql<string>`count(*) filter (where replay.status = 'missed')`.as("missed"),
     ])
-    .groupBy("replay.reexecutor_id");
-  if (reexecutorId) qb = qb.where("replay.reexecutor_id", "=", reexecutorId);
-  const rows = await qb.execute();
+    .where("replay.reexecutor_id", "in", reexecutorIds)
+    .groupBy("replay.reexecutor_id")
+    .execute();
   return new Map(
     rows.map((r) => [
       r.reexecutor_id,
@@ -215,30 +248,35 @@ export async function reexecutorsRoutes(app: FastifyInstance) {
       .where("slashing_event.reexecutor_id", "=", params.id)
       .orderBy("slashing_event.created_at", "desc")
       .execute();
-    const [stats, cfg] = await Promise.all([statsByReexecutor(params.id), getGateConfig()]);
+    const [stats, cfg] = await Promise.all([statsByReexecutor([params.id]), getGateConfig()]);
     return {
       reexecutor: present(row, stats.get(row.id) ?? NO_STATS, eligibilityFrom(cfg)),
       slashing_events: slashes,
     };
   });
 
-  app.get("/v1/reexecutors", async () => {
-    const rows = await db
-      .selectFrom("reexecutor")
-      .selectAll()
-      // A row created for a stake transaction that was never signed is not a
-      // re-executor. One that staked and later withdrew or was slashed is.
-      .where((eb) =>
-        eb.or([
-          eb("stake_amount", ">", "0"),
-          eb("slashed_count", ">", 0),
-          eb("chain_stake_tx_hash", "is not", null),
-        ])
-      )
-      .orderBy("stake_amount", "desc")
-      .orderBy("joined_at")
-      .execute();
-    const [stats, cfg] = await Promise.all([statsByReexecutor(), getGateConfig()]);
+  app.get("/v1/reexecutors", async (req, reply) => {
+    const query = reexecutorsQuerySchema.parse(req.query);
+    const limit = query.limit ?? 50;
+    const offset = query.offset ?? 0;
+
+    // The page and the total are derived from the same filter, so the total
+    // always counts exactly the rows the filter would page through.
+    const [rows, { total }] = await Promise.all([
+      buildReexecutorsListQuery(db, limit, offset).execute(),
+      listedReexecutors(db)
+        .select((eb) => eb.fn.countAll().as("total"))
+        .executeTakeFirstOrThrow(),
+    ]);
+
+    // Postgres returns count(*) as a bigint string. The body stays a bare
+    // array so existing clients keep working; paging metadata is in headers.
+    reply.header("x-total-count", String(Number(total)));
+    reply.header("x-limit", String(limit));
+    reply.header("x-offset", String(offset));
+
+    const ids = rows.map((r) => r.id);
+    const [stats, cfg] = await Promise.all([statsByReexecutor(ids), getGateConfig()]);
     return rows.map((row) => present(row, stats.get(row.id) ?? NO_STATS, eligibilityFrom(cfg)));
   });
 

@@ -11,6 +11,7 @@ import {
   decideRetrievalTargetUnreachable,
   defaultInternetCheckUrl,
   hasConnectivity,
+  RetrievalHostError,
   RetrievalTransientError,
   runRetrieval,
   type ConnectivityResult,
@@ -21,6 +22,19 @@ import { verifiedArtifact, extractArtifactHash } from "./artifact.js";
 
 const DEFAULT_VOTING_BLOCK_MS = 60_000;
 const DEFAULT_RESYNC_COOLDOWN_MS = 60_000;
+const MAX_BACKOFF_MS = 60_000;
+
+/** A retrieval that has not settled yet: nothing is voted before `giveUpAtMs`,
+ * and one attempt must still run at that moment. */
+class RetrievalInconclusiveError extends Error {
+  constructor(
+    message: string,
+    readonly giveUpAtMs: number,
+    readonly retryAfterMs: number | undefined
+  ) {
+    super(message);
+  }
+}
 
 export class ApiError extends Error {
   constructor(
@@ -67,6 +81,8 @@ export type SubmissionLike = Pick<
 
 export interface EscrowGateLike {
   get_submission: (args: { id: bigint }) => Promise<{ result: SubmissionLike | undefined | null }>;
+  /** Only used to order work on challenged submissions by their deadline. */
+  get_challenge?: (args: { id: bigint }) => Promise<{ result: { opened_at: bigint } | undefined | null }>;
   attest_replay: (args: {
     reexecutor: string;
     submission_id: bigint;
@@ -87,6 +103,12 @@ export interface WorkerOptions {
   initialReexecutorId?: string;
   heartbeatIntervalMs?: number;
   votingBlockMs?: number;
+  /** Base of the per-submission retry backoff. */
+  pollIntervalMs?: number;
+  /** Assignments worked on at the same time. Votes are still sent one at a time. */
+  replayConcurrency?: number;
+  /** Source of backoff jitter, in [0, 1). */
+  random?: () => number;
   resyncCooldownMs?: number;
   retrievalRetryBudgetS?: number;
   connectivityCheckUrl?: string;
@@ -124,6 +146,9 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     publicKey,
     heartbeatIntervalMs = 15_000,
     votingBlockMs = DEFAULT_VOTING_BLOCK_MS,
+    pollIntervalMs = 3000,
+    replayConcurrency = 1,
+    random = Math.random,
     resyncCooldownMs = DEFAULT_RESYNC_COOLDOWN_MS,
     retrievalRetryBudgetS = 120,
     connectivityCheckUrl = process.env.CONNECTIVITY_CHECK_URL ?? process.env.SOROBAN_RPC_URL ?? "https://soroban-testnet.stellar.org",
@@ -153,6 +178,18 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
    * Entries live only while the backend still lists the assignment (see
    * `pruneToListed`). */
   const firstUnreachableAt = new Map<string, number>();
+
+  /** Retry state and deadline per submission. Only the deadline is remembered
+   * from the chain; everything that can change is read again before acting.
+   * Entries live only while the backend still lists the assignment (see
+   * `pruneToListed`). */
+  const schedule = new Map<string, { nextAttemptAt: number; attempts: number; deadline?: number }>();
+
+  function entryFor(id: string) {
+    let entry = schedule.get(id);
+    if (!entry) schedule.set(id, (entry = { nextAttemptAt: 0, attempts: 0 }));
+    return entry;
+  }
 
   /** Set when the contract says this account may not vote at all (stake below
    * the floor, or not approved). Replaying is pointless until that changes, so
@@ -257,6 +294,9 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
       try {
         return await retrieve(spec);
       } catch (err) {
+        // No route from this host to the target's address family: our
+        // limitation, like a ReplayInfrastructureError. Nothing is voted.
+        if (err instanceof RetrievalHostError) throw err;
         const message = (err as Error).message;
         if (!(err instanceof RetrievalTransientError)) return noOutput(`retrieval failed: ${message}`);
 
@@ -266,7 +306,11 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
         const budget = Math.min(retrievalRetryBudgetS, Number(record.challenge_window_s) / 2);
         const giveUpAt = Math.max(Number(record.submitted_at), first) + budget;
         if (nowS < giveUpAt) {
-          throw new Error(`retrieval inconclusive (${message}); retrying for another ${Math.ceil(giveUpAt - nowS)}s before judging`);
+          throw new RetrievalInconclusiveError(
+            `retrieval inconclusive (${message}); retrying for another ${Math.ceil(giveUpAt - nowS)}s before judging`,
+            Math.ceil(giveUpAt * 1000),
+            err.retryAfterMs
+          );
         }
         return await decideRetrievalTargetUnreachable({
           message,
@@ -296,13 +340,55 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
 
   const reExecute = options.reExecute ?? defaultReExecute;
 
-  async function processAssignment(a: Assignment) {
-    if (attested.has(a.chain_submission_id)) return;
-    const record = (await client.get_submission({ id: BigInt(a.chain_submission_id) })).result;
+  async function readSubmission(id: string): Promise<SubmissionLike> {
+    const record = (await client.get_submission({ id: BigInt(id) })).result;
     if (!record) throw new Error("submission is not on-chain (yet)");
+    return record;
+  }
+
+  /** When votes on a submission stop counting, in chain seconds: the end of its
+   * window, or of its challenge once the window has closed. Infinity when
+   * neither can still happen, so it never delays work that can. */
+  async function deadlineOf(id: string, record: SubmissionLike): Promise<number> {
+    const windowS = Number(record.challenge_window_s);
+    const windowEnd = Number(record.submitted_at) + windowS;
+    if (now() / 1000 < windowEnd) return windowEnd;
+    const challenge = (await client.get_challenge?.({ id: BigInt(id) }))?.result;
+    return challenge ? Number(challenge.opened_at) + windowS : Infinity;
+  }
+
+  /** Schedules the next try of a failed assignment: exponential backoff with
+   * jitter, or the target's Retry-After when that is longer. */
+  function postpone(id: string, err: unknown) {
+    const entry = entryFor(id);
+    entry.attempts++;
+    const exponential = Math.min(MAX_BACKOFF_MS, pollIntervalMs * 2 ** entry.attempts);
+    let delay = exponential * (0.8 + 0.2 * random());
+    // Never back off past the time left to vote.
+    const leftMs = (entry.deadline ?? Infinity) * 1000 - now();
+    if (leftMs > 0) delay = Math.min(delay, Math.max(pollIntervalMs, leftMs / 2));
+    if (err instanceof RetrievalInconclusiveError) {
+      delay = Math.max(delay, err.retryAfterMs ?? 0);
+      entry.nextAttemptAt = Math.min(now() + delay, err.giveUpAtMs);
+    } else {
+      entry.nextAttemptAt = now() + delay;
+    }
+  }
+
+  /** Votes from this account go out one at a time: two transactions built at
+   * once would claim the same sequence number. */
+  let lastVote: Promise<unknown> = Promise.resolve();
+  function oneVoteAtATime<T>(send: () => Promise<T>): Promise<T> {
+    const turn = lastVote.then(send);
+    lastVote = turn.catch(() => {});
+    return turn;
+  }
+
+  async function processAssignment(a: Assignment, record: SubmissionLike) {
     if (record.finalized) {
       attested.add(a.chain_submission_id);
       firstUnreachableAt.delete(a.chain_submission_id);
+      schedule.delete(a.chain_submission_id);
       return;
     }
 
@@ -314,14 +400,17 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     log.log(`${tag}   output=${outputHash} claimed=${claimed} matched=${matched}`);
 
     try {
-      const tx = await client.attest_replay({
-        reexecutor: publicKey,
-        submission_id: BigInt(a.chain_submission_id),
-        output_hash: Buffer.from(outputHash, "hex"),
-        matched,
+      const sent = await oneVoteAtATime(async () => {
+        const tx = await client.attest_replay({
+          reexecutor: publicKey,
+          submission_id: BigInt(a.chain_submission_id),
+          output_hash: Buffer.from(outputHash, "hex"),
+          matched,
+        });
+        const result = await tx.signAndSend();
+        result.result?.unwrap?.();
+        return result;
       });
-      const sent = await tx.signAndSend();
-      sent.result?.unwrap?.();
       log.log(`${tag}   attest_replay tx: ${sent.sendTransactionResponse?.hash ?? "(confirmed)"}`);
     } catch (err) {
       const code = /Error\(Contract, #(\d+)\)/.exec((err as Error).message ?? "")?.[1];
@@ -346,6 +435,7 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     }
     attested.add(a.chain_submission_id);
     firstUnreachableAt.delete(a.chain_submission_id);
+    schedule.delete(a.chain_submission_id);
   }
 
   /** Drops per-submission state for everything the backend no longer lists, so
@@ -357,6 +447,57 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
   function pruneToListed(listed: ReadonlySet<string>) {
     for (const id of attested) if (!listed.has(id)) attested.delete(id);
     for (const id of firstUnreachableAt.keys()) if (!listed.has(id)) firstUnreachableAt.delete(id);
+    for (const id of schedule.keys()) if (!listed.has(id)) schedule.delete(id);
+  }
+
+  function failed(id: string, err: unknown) {
+    postpone(id, err);
+    log.error(`${tag}   assignment #${id} failed, will retry:`, (err as Error).message);
+  }
+
+  /** Runs the assignments that are due, the closest deadline first. */
+  async function work(listed: Assignment[]) {
+    const due = [...new Map(listed.map((a) => [a.chain_submission_id, a])).values()].filter(
+      ({ chain_submission_id: id }) => !attested.has(id) && (schedule.get(id)?.nextAttemptAt ?? 0) <= now()
+    );
+    // Deadlines come from the chain, so submissions seen for the first time are
+    // read before anything is ordered.
+    const fresh = new Map<string, { record: SubmissionLike; at: number }>();
+    const queue: Assignment[] = [];
+    for (const a of due) {
+      if (now() < votingBlockedUntil) return;
+      const id = a.chain_submission_id;
+      const entry = entryFor(id);
+      try {
+        if (entry.deadline === undefined || entry.deadline * 1000 <= now()) {
+          const record = await readSubmission(id);
+          fresh.set(id, { record, at: now() });
+          entry.deadline = await deadlineOf(id, record);
+        }
+        queue.push(a);
+      } catch (err) {
+        failed(id, err);
+      }
+    }
+    const deadline = (a: Assignment) => schedule.get(a.chain_submission_id)?.deadline ?? Infinity;
+    // `||`: two Infinity deadlines subtract to NaN and keep their order.
+    queue.sort((a, b) => deadline(a) - deadline(b) || 0);
+
+    const lane = async () => {
+      for (let a = queue.shift(); a; a = queue.shift()) {
+        if (now() < votingBlockedUntil) return;
+        const id = a.chain_submission_id;
+        try {
+          // A record older than one poll interval is read again: it may have
+          // been finalized while other assignments ran.
+          const seen = fresh.get(id);
+          await processAssignment(a, seen && now() - seen.at < pollIntervalMs ? seen.record : await readSubmission(id));
+        } catch (err) {
+          failed(id, err);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.max(1, Math.floor(replayConcurrency)) }, lane));
   }
 
   async function pollOnce() {
@@ -389,14 +530,7 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     pruneToListed(new Set([...replay_assignments, ...spot_check_assignments].map((a) => a.chain_submission_id)));
     // A sampled spot-check and a full replay are the same job for the worker:
     // re-derive the output, then put a bonded vote on-chain.
-    for (const assignment of [...replay_assignments, ...spot_check_assignments]) {
-      if (now() < votingBlockedUntil) break;
-      try {
-        await processAssignment(assignment);
-      } catch (err) {
-        log.error(`${tag}   assignment #${assignment.chain_submission_id} failed, will retry:`, (err as Error).message);
-      }
-    }
+    await work([...replay_assignments, ...spot_check_assignments]);
   }
 
   async function beat(): Promise<void> {

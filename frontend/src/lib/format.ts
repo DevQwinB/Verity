@@ -211,6 +211,14 @@ export function parseXlmAmount(input: string, decimals = DEFAULT_DECIMALS): XlmA
   return { ok: true, stroops };
 }
 
+/** The reason to show under an amount field: why what has been typed cannot be
+ * used. Null while the field is empty, and for a usable amount. */
+export function amountFieldError(input: string, decimals = DEFAULT_DECIMALS): string | null {
+  if (input.trim() === "") return null;
+  const result = parseXlmAmount(input, decimals);
+  return result.ok ? null : result.reason;
+}
+
 /** Parses a human-typed token amount into base units (`10 ** decimals`).
  * Returns null when the input is not a positive amount with at most `decimals`
  * decimal places. */

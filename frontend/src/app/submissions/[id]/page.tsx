@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { backendGet, backendGetOrNull } from "../../../lib/server-api";
-import type { Artifact, Attestation, GateConfig, SubmissionDetail, ProofStatus } from "../../../lib/types";
+import type { Attestation, GateConfig, SubmissionDetail, ProofStatus } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
 import { VerdictBadge } from "../../../components/verdict-badge";
@@ -22,6 +22,8 @@ import { OpenChallengeButton } from "../../../components/open-challenge-button";
 import { AttestationCheck } from "../../../components/attestation-check";
 import { submissionFingerprint } from "../../../lib/submission-status";
 import { lastGood } from "../../../lib/last-good";
+import { ARTIFACT_HASH, previewArtifact } from "../../../lib/artifact-cache";
+import { loadArtifact } from "../../../lib/artifacts";
 
 const loadSubmissionDetail = cache(async (id: string): Promise<SubmissionDetail | null> => {
   try {
@@ -76,13 +78,15 @@ export async function generateMetadata({
 
 const linkClass = "text-accent underline-offset-2 hover:underline";
 
-/** The stored artifact behind a storage_ref, decoded for display. Null when
- * there is none or it cannot be read. */
-async function loadArtifact(ref: string | null): Promise<string | null> {
+type ArtifactPreview = ReturnType<typeof previewArtifact> & { href: string };
+
+/** The start of the stored artifact behind a storage_ref. Null when there is
+ * none. Throws when it cannot be read, or does not match its hash. */
+async function loadArtifactPreview(ref: string | null): Promise<ArtifactPreview | null> {
   const hash = ref?.split(/[\\/]/).pop();
-  if (!hash || !/^[0-9a-f]{64}$/.test(hash)) return null;
-  const artifact = await backendGetOrNull<Artifact>(`/v1/artifacts/${hash}`);
-  return artifact ? Buffer.from(artifact.content_base64, "base64").toString("utf8") : null;
+  if (!hash || !ARTIFACT_HASH.test(hash)) return null;
+  const content = await loadArtifact(hash);
+  return content && { ...previewArtifact(content), href: `/api/artifacts/${hash}` };
 }
 
 type Loaded<T> = { ok: true; value: T } | { ok: false };
@@ -115,7 +119,7 @@ export default async function SubmissionDetailPage({
 
   const isDraft = submission.chain_submission_id === null;
 
-  const [proof, attestation, inputText, functionText, outputText] = await Promise.all([
+  const [proof, attestation, input, functionBody, output] = await Promise.all([
     settle(`/v1/submissions/${id}/proof`, backendGetOrNull<ProofStatus>(`/v1/submissions/${id}/proof`)),
     settle(
       `/v1/submissions/${id}/attestation`,
@@ -123,9 +127,9 @@ export default async function SubmissionDetailPage({
         ? backendGetOrNull<Attestation>(`/v1/submissions/${id}/attestation`)
         : Promise.resolve(null)
     ),
-    settle(`artifact ${submission.input_ref}`, loadArtifact(submission.input_ref)),
-    settle(`artifact ${submission.function_ref}`, loadArtifact(submission.function_ref)),
-    settle(`artifact ${submission.claimed_output_ref}`, loadArtifact(submission.claimed_output_ref)),
+    settle(`artifact ${submission.input_ref}`, loadArtifactPreview(submission.input_ref)),
+    settle(`artifact ${submission.function_ref}`, loadArtifactPreview(submission.function_ref)),
+    settle(`artifact ${submission.claimed_output_ref}`, loadArtifactPreview(submission.claimed_output_ref)),
   ]);
   const networkPassphrase = config.network_passphrase || NETWORK_PASSPHRASE;
 
@@ -236,22 +240,22 @@ export default async function SubmissionDetailPage({
           <ArtifactBlock
             label={submission.task_type === "retrieval" ? "Request spec" : "Input"}
             hash={submission.input_hash}
-            text={inputText.ok ? inputText.value : null}
-            failed={!inputText.ok}
+            artifact={input.ok ? input.value : null}
+            failed={!input.ok}
           />
           {submission.task_type === "deterministic" && (
             <ArtifactBlock
               label="Function body"
               hash={submission.function_hash}
-              text={functionText.ok ? functionText.value : null}
-              failed={!functionText.ok}
+              artifact={functionBody.ok ? functionBody.value : null}
+              failed={!functionBody.ok}
             />
           )}
           <ArtifactBlock
             label="Claimed output"
             hash={submission.claimed_output_hash}
-            text={outputText.ok ? outputText.value : null}
-            failed={!outputText.ok}
+            artifact={output.ok ? output.value : null}
+            failed={!output.ok}
           />
         </CardBody>
       </Card>
@@ -508,12 +512,12 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 function ArtifactBlock({
   label,
   hash,
-  text,
+  artifact,
   failed,
 }: {
   label: string;
   hash: string | null;
-  text: string | null;
+  artifact: ArtifactPreview | null;
   failed?: boolean;
 }) {
   return (
@@ -524,12 +528,22 @@ function ArtifactBlock({
       </div>
       {failed ? (
         <p className="mt-2 text-sm text-text-tertiary">Could not be loaded right now.</p>
-      ) : text === null ? (
+      ) : artifact === null ? (
         <p className="mt-2 text-sm text-text-tertiary">Not stored on this deployment.</p>
       ) : (
-        <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed">
-          {text}
-        </pre>
+        <>
+          <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed">
+            {artifact.preview}
+          </pre>
+          {artifact.truncated && (
+            <p className="mt-2 text-xs text-text-tertiary">
+              Shortened.{" "}
+              <a href={artifact.href} target="_blank" rel="noreferrer" className={linkClass}>
+                Show all ({Math.ceil(artifact.bytes / 1024)} KB)
+              </a>
+            </p>
+          )}
+        </>
       )}
     </div>
   );

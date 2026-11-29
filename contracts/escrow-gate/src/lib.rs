@@ -10,9 +10,10 @@ mod events;
 mod storage;
 
 use events::{
-    AdminChanged, AdminProposed, ChallengeExpired, ChallengeOpened, ChallengeResolved, Finalized,
-    ReexecutorApprovalChanged, ReexecutorRegistered, ReexecutorStakeWithdrawn, ReplayAttested,
-    Slashed, SubmissionCreated, TreasuryChanged, VoterRewarded,
+    AdminChanged, AdminProposed, AttestationLockReleased, BondSettled, ChallengeExpired,
+    ChallengeOpened, ChallengeResolved, ConfigUpdated, Finalized, ReexecutorApprovalChanged,
+    ReexecutorRegistered, ReexecutorStakeWithdrawn, ReplayAttested, Slashed, SubmissionCreated,
+    TreasuryChanged, VoterRewarded,
 };
 use soroban_sdk::{contract, contractimpl, panic_with_error, Address, BytesN, Env};
 use verity_common::{
@@ -215,11 +216,16 @@ fn pay_voter_reward(
 ///   challenge, or a window that closed without quorum while a re-executor
 ///   had reported a mismatch — so nobody was proven wrong and every bond
 ///   goes back to its owner.
-fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(), Error> {
+///
+/// Returns (to_agent, to_challenger, to_treasury).
+fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(i128, i128, i128), Error> {
     let bond_asset = storage::get_bond_asset(e).ok_or(Error::NotInitialized)?;
     let token = soroban_sdk::token::TokenClient::new(e, &bond_asset);
     let contract_address = e.current_contract_address();
     let challenge = storage::get_challenge(e, sub.id);
+    let mut to_agent = 0i128;
+    let mut to_challenger = 0i128;
+    let mut to_treasury = 0i128;
     let pay = |to: &Address, amount: i128| {
         if amount > 0 {
             token.transfer(&contract_address, to.clone(), &amount);
@@ -235,6 +241,7 @@ fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(), Error> {
                 .ok_or(Error::Overflow)?
                 .checked_sub(reward)
                 .ok_or(Error::Overflow)?;
+            to_agent = total;
             pay(&sub.agent, total);
         }
         Verdict::Slashed => {
@@ -249,28 +256,26 @@ fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(), Error> {
                     .ok_or(Error::Overflow)?
                     .checked_sub(reward)
                     .ok_or(Error::Overflow)?;
-                let to_challenger = chal.bond.checked_add(challenger_share).ok_or(Error::Overflow)?;
+                to_challenger = chal.bond.checked_add(challenger_share).ok_or(Error::Overflow)?;
+                to_treasury = remainder;
                 pay(&chal.challenger, to_challenger);
                 pay(&treasury, remainder);
             } else {
-                // Pure replay-consensus slash: no challenger exists to reward,
-                // so the forfeited agent bond, less the voters' share, goes to
-                // the treasury.
-                pay(
-                    &treasury,
-                    sub.bond_amount.checked_sub(reward).ok_or(Error::Overflow)?,
-                );
+                to_treasury = sub.bond_amount.checked_sub(reward).ok_or(Error::Overflow)?;
+                pay(&treasury, to_treasury);
             }
         }
         Verdict::ExpiredUnverified => {
+            to_agent = sub.bond_amount;
             pay(&sub.agent, sub.bond_amount);
             if let Some(chal) = challenge {
+                to_challenger = chal.bond;
                 pay(&chal.challenger, chal.bond);
             }
         }
         _ => {}
     }
-    Ok(())
+    Ok((to_agent, to_challenger, to_treasury))
 }
 
 /// Which side of a consensus verdict was proven wrong: `Some(true)` means the
@@ -338,7 +343,14 @@ fn apply_slash(
         token.transfer(&contract_address, treasury, &remainder);
     }
 
-    Slashed { submission_id: sub.id, reexecutor: reexecutor.clone(), amount }.publish(e);
+    Slashed {
+        submission_id: sub.id,
+        reexecutor: reexecutor.clone(),
+        amount,
+        to_challenger: challenger_share,
+        to_treasury: remainder,
+    }
+    .publish(e);
     Ok(amount)
 }
 
@@ -367,6 +379,7 @@ impl EscrowGate {
         storage::set_treasury(&e, &admin);
         storage::set_bond_asset(&e, &bond_asset);
         storage::set_config(&e, &config);
+        ConfigUpdated { config }.publish(&e);
     }
 
     /// Admin-gated, additive capability change only (which knobs future
@@ -383,6 +396,7 @@ impl EscrowGate {
         validate_config(&config)?;
         storage::set_config(&e, &config);
         storage::bump_instance(&e);
+        ConfigUpdated { config }.publish(&e);
         Ok(())
     }
 
@@ -768,6 +782,12 @@ impl EscrowGate {
         storage::set_reexecutor(&e, &reexecutor, &info);
         storage::mark_released(&e, submission_id, &reexecutor);
         storage::bump_instance(&e);
+        AttestationLockReleased {
+            submission_id,
+            reexecutor,
+            open_attestations: info.open_attestations,
+        }
+        .publish(&e);
         Ok(())
     }
 
@@ -944,10 +964,11 @@ impl EscrowGate {
         sub.verdict = verdict;
         sub.finalized = true;
         sub.resolution_method = method;
-        settle(&e, &sub)?;
+        let (to_agent, to_challenger, to_treasury) = settle(&e, &sub)?;
         storage::set_submission(&e, submission_id, &sub);
         storage::bump_instance(&e);
         Finalized { submission_id, verdict: sub.verdict }.publish(&e);
+        BondSettled { submission_id, to_agent, to_challenger, to_treasury }.publish(&e);
         Ok(sub.verdict)
     }
 
