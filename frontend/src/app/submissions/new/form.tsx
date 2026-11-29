@@ -11,7 +11,7 @@ import { assertWalletNetwork, signXdr, WalletError, wrongNetworkMessage } from "
 import { explorerUrl } from "../../../lib/config";
 import { canonicalJson, parseJsonOrText } from "../../../lib/canonical";
 import { EXAMPLES, EXAMPLE_LIST, generateExampleEscrowRef, type ExampleId, type SubmissionExample } from "../../../lib/examples";
-import { bpsToPercent, formatDuration, formatUnits, mapTrustlineError, parseUnits, resolveBondAsset, trustlineNote } from "../../../lib/format";
+import { amountFieldError, bpsToPercent, formatDuration, formatUnits, mapTrustlineError, parseXlmAmount, resolveBondAsset, trustlineNote } from "../../../lib/format";
 import { validateRetrievalSpec } from "../../../lib/retrieval-spec";
 import { cn } from "../../../lib/utils";
 import type { GateConfig, TaskType } from "../../../lib/types";
@@ -95,8 +95,11 @@ export function NewSubmissionForm({ config }: { config: GateConfig }) {
   }
 
   const escrowRefTrimmed = escrowRef.trim();
-  const escrowValue = parseUnits(escrowValueInput, asset.decimals);
-  const bondValue = parseUnits(bondInput, asset.decimals);
+  const escrowParsed = parseXlmAmount(escrowValueInput, asset.decimals);
+  const bondParsed = parseXlmAmount(bondInput, asset.decimals);
+  const escrowValue = escrowParsed.ok ? escrowParsed.stroops : null;
+  const escrowError = amountFieldError(escrowValueInput, asset.decimals);
+  const bondError = amountFieldError(bondInput, asset.decimals);
   const minBond =
     escrowValue === null ? null : (escrowValue * BigInt(config.agent_bond_min_bps)) / BigInt(10_000);
   const windowS =
@@ -107,19 +110,20 @@ export function NewSubmissionForm({ config }: { config: GateConfig }) {
   /** Amounts are checked here, in words, before anything is uploaded or a
    * wallet prompt appears. */
   function prepareAmounts(): { escrowValue: string; bond: string } {
-    if (escrowValue === null) {
-      throw new Error(`Enter the escrow value as a positive ${asset.symbol} amount, for example 100.`);
+    // Named here: the message appears below the whole form, not at the field.
+    if (!escrowParsed.ok) {
+      throw new Error(`Escrow value: ${escrowParsed.reason}`);
     }
-    const bond = parseUnits(bondInput, asset.decimals);
-    if (bond === null) {
-      throw new Error(`Enter the bond as a positive ${asset.symbol} amount, for example 5.`);
+    if (!bondParsed.ok) {
+      throw new Error(`Agent bond: ${bondParsed.reason}`);
     }
+    const bond = bondParsed.stroops;
     if (minBond !== null && bond < minBond) {
       throw new Error(
         `The bond must be at least ${formatUnits(minBond.toString(), asset.decimals, asset.symbol)}: ${bpsToPercent(config.agent_bond_min_bps)} of the escrow value.`
       );
     }
-    return { escrowValue: escrowValue.toString(), bond: bond.toString() };
+    return { escrowValue: escrowParsed.stroops.toString(), bond: bond.toString() };
   }
 
   /** Re-executors parse the input as JSON and hash their output in
@@ -339,6 +343,7 @@ export function NewSubmissionForm({ config }: { config: GateConfig }) {
             <Field
               label={`Escrow value (${asset.symbol})`}
               helper={`What the work is worth to the marketplace. Sets the bond floor and the challenge window: ${formatDuration(windowS)} at this value.`}
+              error={escrowError}
             >
               {(control) => (
                 <input
@@ -346,7 +351,7 @@ export function NewSubmissionForm({ config }: { config: GateConfig }) {
                   inputMode="decimal"
                   value={escrowValueInput}
                   onChange={(e) => setEscrowValueInput(e.target.value)}
-                  aria-invalid={escrowValueInput !== "" && escrowValue === null}
+                  aria-invalid={escrowError !== null}
                   className={`${inputClass} font-mono`}
                 />
               )}
@@ -358,6 +363,7 @@ export function NewSubmissionForm({ config }: { config: GateConfig }) {
                   ? `At least ${bpsToPercent(config.agent_bond_min_bps)} of the escrow value. Forfeited if the work is found wrong.`
                   : `At least ${formatUnits(minBond.toString(), asset.decimals, asset.symbol)} (${bpsToPercent(config.agent_bond_min_bps)} of the escrow value). Returned if verified, forfeited if the work is found wrong.`
               }
+              error={bondError}
             >
               {(control) => (
                 <input
@@ -365,7 +371,7 @@ export function NewSubmissionForm({ config }: { config: GateConfig }) {
                   inputMode="decimal"
                   value={bondInput}
                   onChange={(e) => setBondInput(e.target.value)}
-                  aria-invalid={bondInput !== "" && bondValue === null}
+                  aria-invalid={bondError !== null}
                   className={`${inputClass} font-mono`}
                 />
               )}
@@ -506,14 +512,19 @@ interface FieldControlProps {
 function Field({
   label,
   helper,
+  error,
   children,
 }: {
   label: string;
   helper?: string;
+  /** Why the typed value cannot be used. */
+  error?: string | null;
   children: (control: FieldControlProps) => React.ReactNode;
 }) {
   const controlId = useId();
   const helperId = useId();
+  const errorId = useId();
+  const describedBy = [helper && helperId, error && errorId].filter(Boolean).join(" ");
   return (
     <div className="block space-y-2">
       <label htmlFor={controlId} className="block text-sm text-text-secondary">
@@ -521,11 +532,16 @@ function Field({
       </label>
       {children({
         id: controlId,
-        "aria-describedby": helper ? helperId : undefined,
+        "aria-describedby": describedBy || undefined,
       })}
       {helper && (
         <span id={helperId} className="block max-w-[65ch] text-xs text-text-tertiary">
           {helper}
+        </span>
+      )}
+      {error && (
+        <span id={errorId} role="alert" className="block max-w-[65ch] text-xs text-status-slashed">
+          {error}
         </span>
       )}
     </div>

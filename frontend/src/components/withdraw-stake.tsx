@@ -8,7 +8,7 @@ import { LiveStatus } from "./live-status";
 import { buildStakeWithdrawal, relayReexecutorStake, ActionTimeoutError } from "../lib/client-api";
 import { assertWalletNetwork, signXdr, WalletError, wrongNetworkMessage } from "../lib/wallet";
 import { explorerUrl } from "../lib/config";
-import { formatUnits, parseUnits, resolveBondAsset } from "../lib/format";
+import { amountFieldError, formatUnits, parseXlmAmount, resolveBondAsset } from "../lib/format";
 import type { BondAsset } from "../lib/types";
 
 /** Lets a re-executor take stake back out. Renders nothing unless the
@@ -48,16 +48,18 @@ export function WithdrawStake({
       : wrongNetworkMessage()
     : null;
   const displayError = wrongNetworkNotice ?? error;
+  const amountError = amountFieldError(amountInput, asset.decimals);
 
   async function handleWithdraw() {
     if (!wallet.networkOk) return;
     setError(null);
     setTxHash(null);
-    const amount = parseUnits(amountInput, asset.decimals);
-    if (amount === null) {
-      setError(`Enter the amount as a positive ${asset.symbol} figure, for example 100.`);
+    const parsed = parseXlmAmount(amountInput, asset.decimals);
+    if (!parsed.ok) {
+      setError(parsed.reason);
       return;
     }
+    const amount = parsed.stroops;
     if (amount > BigInt(stakeStroops)) {
       setError(`You have ${formatUnits(stakeStroops, asset.decimals, asset.symbol)} staked.`);
       return;
@@ -123,6 +125,8 @@ export function WithdrawStake({
                   value={amountInput}
                   onChange={(e) => setAmountInput(e.target.value)}
                   placeholder={formatUnits(stakeStroops, asset.decimals)}
+                  aria-describedby={amountError ? "withdraw-amount-error" : undefined}
+                  aria-invalid={amountError ? true : undefined}
                   className="w-40 rounded-lg border border-border-strong bg-surface px-3 py-2 font-mono text-sm outline-none focus:border-accent"
                 />
                 <Button
@@ -145,6 +149,11 @@ export function WithdrawStake({
               {stepLabel}
             </Button>
           </div>
+          {amountError && (
+            <p id="withdraw-amount-error" role="alert" className="text-xs text-status-slashed">
+              {amountError}
+            </p>
+          )}
           {displayError && (
             <div role="alert" className="text-sm text-status-slashed space-y-2">
               <p>{displayError}</p>
