@@ -131,6 +131,8 @@ only if that file does not exist yet; it also creates the local database under `
 
 ### Prove it works end to end
 
+[![Scheduled E2E Smoke Test](https://github.com/DevQwinB/Verity/actions/workflows/e2e.yml/badge.svg)](https://github.com/DevQwinB/Verity/actions/workflows/e2e.yml)
+
 With `pnpm dev` running, in another terminal:
 
 ```bash
@@ -473,7 +475,7 @@ call it was built for.
 | `GET /v1/challenges` | — | |
 | `GET /v1/taxonomy` | — | |
 | `GET /v1/reports/verification-rates` | — | |
-| `POST /v1/marketplaces` | Bearer | |
+| `POST /v1/marketplaces` | Bearer | 201 on creation, 200 on rename; 400 for a name that is blank after trimming or over 100 characters |
 | `POST /v1/marketplaces/:id/webhooks` | Bearer | 400 for an unknown event name; 403 for another account's marketplace |
 | `GET /v1/marketplaces/:id/webhooks` | Bearer | your subscriptions, without `secret`; 403 for another account's marketplace |
 | `PATCH /v1/marketplaces/:id/webhooks/:webhookId` | Bearer | `{"active": boolean}`; 403 for another account's marketplace, 404 for an unknown webhook |
@@ -576,7 +578,7 @@ Webhooks notify the marketplace associated with the account that submitted the
 work. `POST /v1/submissions` finds or creates this marketplace for the
 authenticated submitting Stellar account. Alternatively,
 `POST /v1/marketplaces` (bearer token; `{"name":"My marketplace"}`) creates
-or returns that account's marketplace.
+or renames that account's marketplace (1–100 characters, trimmed).
 
 Register a subscription with
 `POST /v1/marketplaces/:id/webhooks`, using a bearer token belonging to that
@@ -881,11 +883,15 @@ full tally.
 - **False-accept rate** needs a manual audit sample and is reported as `null`.
 - **One backend instance** runs the indexer and keeper; artifacts are on its
   local disk; webhooks are delivered once with no retry.
-- **Containers.** The three images build, and the full stack has been run
-  from them (Postgres, migrations, backend, three re-executors, dashboard)
-  and passed the smoke test, using podman with the services started one by
-  one. `docker-compose.yml` describes the same services but has not itself
-  been executed: the machine this was developed on has no compose provider.
+- **Containers.** CI builds the three images, and its `compose-up` job starts
+  Postgres, the migration, the backend and the dashboard from
+  `docker-compose.yml` with throwaway keys against the dev deployment's
+  contract IDs. It fails if the migration does not exit 0, if `/health/live` or
+  the dashboard does not answer, or if `/health` does not report a working
+  database; a testnet outage alone does not fail it. It runs neither the
+  re-executors (the `fleet` profile) nor the smoke test. The full stack with
+  three re-executors has passed the smoke test from these images under podman,
+  with the services started one by one.
 
 ## License
 
