@@ -17,8 +17,8 @@ async function main() {
     gateId: env.ESCROW_GATE_CONTRACT_ID,
     warn: (message) => app.log.warn(message),
   });
-  await app.listen({ port: env.PORT, host: "0.0.0.0" });
-
+  // Also before anything is served, and before the indexer can create a cursor.
+  // An API-only instance writes nothing chain-derived, so it is not blocked.
   if (env.RUN_WORKERS) {
     await assertContractMatch(env.ESCROW_GATE_CONTRACT_ID, {
       logger: app.log,
@@ -29,6 +29,7 @@ async function main() {
       },
     });
   }
+  await app.listen({ port: env.PORT, host: "0.0.0.0" });
 
   // The indexer owns the chain cursor and the scheduler signs with the keeper
   // account; two processes doing either would race. RUN_WORKERS=false makes

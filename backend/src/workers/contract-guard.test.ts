@@ -1,6 +1,7 @@
 import test, { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import Fastify from "fastify";
 
 const contractId = StrKey.encodeContract(Buffer.alloc(32));
 
@@ -149,6 +150,7 @@ describe("assertContractMatch", () => {
         error: (msg) => {
           loggedError = msg;
         },
+        warn: () => {},
       },
       exit: (code) => {
         exitCode = code;
@@ -159,5 +161,83 @@ describe("assertContractMatch", () => {
     assert.ok(loggedError);
     assert.ok((loggedError as string).includes(oldContract));
     assert.ok((loggedError as string).includes("pnpm db:reset"));
+  });
+});
+
+describe("assertContractMatch with the application logger", () => {
+  const currentContract = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM";
+  const oldContract = "CBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB4EM4";
+
+  function createDb(hasChainSubmissions: boolean) {
+    const deleted: unknown[][] = [];
+    const database = {
+      selectFrom: (table: string) => ({
+        select: () => ({
+          where: () => ({
+            limit: () => ({
+              executeTakeFirst: async () => {
+                if (table === "chain_cursor") return { contract_id: oldContract };
+                return hasChainSubmissions ? { id: "sub-1" } : undefined;
+              },
+            }),
+          }),
+        }),
+      }),
+      deleteFrom: (table: string) => ({
+        where: (...condition: unknown[]) => ({
+          execute: async () => {
+            deleted.push([table, ...condition]);
+          },
+        }),
+      }),
+    };
+    return { database, deleted };
+  }
+
+  /** A real Fastify (pino) logger, writing to memory instead of stdout. */
+  function createApp() {
+    const lines: { level: number; msg: string }[] = [];
+    const app = Fastify({
+      logger: { level: "info", stream: { write: (line: string) => void lines.push(JSON.parse(line)) } },
+    });
+    return { app, lines };
+  }
+
+  it("prints the refusal through pino and then exits", async () => {
+    const { app, lines } = createApp();
+    const { database, deleted } = createDb(true);
+    const exits: number[] = [];
+
+    await assertContractMatch(currentContract, {
+      database: database as any,
+      logger: app.log,
+      exit: (code) => void exits.push(code),
+    });
+
+    assert.deepEqual(exits, [1]);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].level, 50);
+    assert.ok(lines[0].msg.includes(oldContract));
+    assert.ok(lines[0].msg.includes("pnpm db:reset"));
+    assert.deepEqual(deleted, [], "a refused start must not touch the database");
+    await app.close();
+  });
+
+  it("drops a cursor that no submission mirrors, so a later restart is not refused", async () => {
+    const { app, lines } = createApp();
+    const { database, deleted } = createDb(false);
+    const exits: number[] = [];
+
+    await assertContractMatch(currentContract, {
+      database: database as any,
+      logger: app.log,
+      exit: (code) => void exits.push(code),
+    });
+
+    assert.deepEqual(exits, []);
+    assert.deepEqual(deleted, [["chain_cursor", "contract_id", "!=", currentContract]]);
+    assert.equal(lines[0].level, 40);
+    assert.ok(lines[0].msg.includes(oldContract));
+    await app.close();
   });
 });

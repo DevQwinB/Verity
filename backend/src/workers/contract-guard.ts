@@ -5,6 +5,8 @@ import { db as defaultDb } from "../db.js";
 export interface ContractMatchDecision {
   ok: boolean;
   mismatchedContractId?: string;
+  /** Another contract has a cursor, but nothing in the database mirrors it. */
+  staleContractId?: string;
   expectedContractId: string;
   error?: string;
 }
@@ -29,11 +31,12 @@ export function evaluateContractMatch(
       error,
     };
   }
-  return { ok: true, expectedContractId };
+  return { ok: true, expectedContractId, staleContractId: mismatched };
 }
 
 export interface ContractGuardDatabase {
   selectFrom: (table: "chain_cursor" | "submission") => any;
+  deleteFrom?: (table: "chain_cursor") => any;
 }
 
 /** Queries database to check whether chain_cursor mirrors a different contract while chain submissions exist. */
@@ -68,21 +71,39 @@ export async function checkContractMatch(
 
 export interface AssertContractMatchOptions {
   database?: Kysely<Database> | ContractGuardDatabase;
-  logger?: { error: (msg: string) => void };
+  /** Methods are called on the object itself: pino's depend on `this`. */
+  logger?: { error: (msg: string) => void; warn: (msg: string) => void };
   exit?: (code: number) => void | Promise<void> | never;
 }
 
-/** Asserts contract match and exits if mismatched. */
+/**
+ * Asserts contract match and exits if mismatched.
+ *
+ * A cursor left by another contract with no mirrored submissions is dropped
+ * here. Keeping it would make a later restart refuse to start, once this
+ * contract has submissions of its own.
+ */
 export async function assertContractMatch(
   expectedContractId: string,
   options?: AssertContractMatchOptions
 ): Promise<void> {
   const database = options?.database ?? defaultDb;
+  const logger = options?.logger ?? console;
   const result = await checkContractMatch(expectedContractId, database);
   if (!result.ok) {
-    const log = options?.logger?.error ?? console.error;
-    log(result.error!);
+    logger.error(result.error!);
     const exitFn = options?.exit ?? process.exit;
     await exitFn(1);
+    return;
+  }
+  if (result.staleContractId) {
+    logger.warn(
+      `Dropping the chain cursor left by another EscrowGate contract (${result.staleContractId}): ` +
+        `no submission mirrors it.`
+    );
+    await (database as Kysely<Database>)
+      .deleteFrom("chain_cursor")
+      .where("contract_id", "!=", expectedContractId)
+      .execute();
   }
 }
