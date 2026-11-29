@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import { backendGet } from "../lib/server-api";
+import { readAllPages } from "../lib/paging";
 import type { GateConfig, Reexecutor, Submission, VerificationRatesReport } from "../lib/types";
 import { buttonClasses } from "../components/ui/button";
 import { VerdictBadge } from "../components/verdict-badge";
@@ -46,7 +47,12 @@ export default async function HomePage() {
   const [latest, report, reexecutors, config] = await Promise.all([
     settle(backendGet<Submission[]>("/v1/submissions?limit=4")),
     settle(backendGet<VerificationRatesReport>("/v1/reports/verification-rates")),
-    settle(backendGet<Reexecutor[]>("/v1/reexecutors")),
+    // The counts below are over every re-executor, and the list is paged.
+    settle(
+      readAllPages((limit, offset) =>
+        backendGet<Reexecutor[]>(`/v1/reexecutors?limit=${limit}&offset=${offset}`)
+      )
+    ),
     backendGet<GateConfig>("/v1/config"),
   ]);
   const totalSubmissions = report.ok
