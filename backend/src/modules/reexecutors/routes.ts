@@ -5,8 +5,9 @@ import { requireAuth } from "../../auth/plugin.js";
 import { db } from "../../db.js";
 import { env } from "../../config/env.js";
 import { escrowGateFor, escrowGateAsKeeper } from "../../chain/clients.js";
-import { assertGateCall, relaySignedXdr } from "../../chain/rpc.js";
+import { assertGateCall, assertSimulated, buildWithAccountCheck, relaySignedXdr } from "../../chain/rpc.js";
 import { getGateConfig } from "../../chain/config.js";
+import { canCastVote, eligibilityFrom, type VoteEligibility } from "./assignment.js";
 
 const positiveStroops = z.string().regex(/^[1-9]\d*$/, "must be a positive integer amount in stroops");
 
@@ -65,13 +66,13 @@ function loadReexecutor(id: string) {
  * nothing computes it, and a constant is not a reputation. `online` and
  * `can_vote` are derived from real state — the worker's last poll, and the
  * contract's own eligibility rules. */
-function present(row: NonNullable<ReexecutorRow>, stats: ReexecutorStats, allowlist: boolean) {
+function present(row: NonNullable<ReexecutorRow>, stats: ReexecutorStats, rules: VoteEligibility) {
   const { reputation_score: _unused, ...rest } = row;
   const lastSeen = row.last_seen_at ? new Date(row.last_seen_at).getTime() : null;
   return {
     ...rest,
     online: lastSeen !== null && Date.now() - lastSeen < env.REEXECUTOR_LIVENESS_S * 1000,
-    can_vote: row.active && (!allowlist || row.approved),
+    can_vote: canCastVote(row, rules),
     stats,
   };
 }
@@ -91,13 +92,16 @@ export async function reexecutorsRoutes(app: FastifyInstance) {
     const body = z.object({ stake_amount: positiveStroops }).parse(req.body);
     const account = req.stellarAccount!;
 
-    // Build (and simulate) before touching the DB, so a stake the contract
+    // Build and simulate before touching the DB, so a stake the contract
     // would reject never leaves a phantom re-executor row behind.
     const client = escrowGateFor(account);
-    const assembled = await client.register_reexecutor({
-      reexecutor: account,
-      stake_amount: BigInt(body.stake_amount),
-    });
+    const assembled = await buildWithAccountCheck(() =>
+      client.register_reexecutor({
+        reexecutor: account,
+        stake_amount: BigInt(body.stake_amount),
+      })
+    );
+    assertSimulated(assembled);
     const unsignedXdr = assembled.toXDR();
 
     // onConflict, not select-then-insert: a double submit would otherwise
@@ -135,10 +139,13 @@ export async function reexecutorsRoutes(app: FastifyInstance) {
       reply.code(403);
       return { error: "forbidden" };
     }
-    const assembled = await escrowGateFor(row.stellar_account).withdraw_stake({
-      reexecutor: row.stellar_account,
-      amount: BigInt(body.amount),
-    });
+    const assembled = await buildWithAccountCheck(() =>
+      escrowGateFor(row.stellar_account).withdraw_stake({
+        reexecutor: row.stellar_account,
+        amount: BigInt(body.amount),
+      })
+    );
+    assertSimulated(assembled);
     reply.code(201);
     return { reexecutor: row, unsigned_transaction_xdr: assembled.toXDR() };
   });
@@ -210,7 +217,7 @@ export async function reexecutorsRoutes(app: FastifyInstance) {
       .execute();
     const [stats, cfg] = await Promise.all([statsByReexecutor(params.id), getGateConfig()]);
     return {
-      reexecutor: present(row, stats.get(row.id) ?? NO_STATS, cfg.reexecutor_allowlist),
+      reexecutor: present(row, stats.get(row.id) ?? NO_STATS, eligibilityFrom(cfg)),
       slashing_events: slashes,
     };
   });
@@ -232,7 +239,7 @@ export async function reexecutorsRoutes(app: FastifyInstance) {
       .orderBy("joined_at")
       .execute();
     const [stats, cfg] = await Promise.all([statsByReexecutor(), getGateConfig()]);
-    return rows.map((row) => present(row, stats.get(row.id) ?? NO_STATS, cfg.reexecutor_allowlist));
+    return rows.map((row) => present(row, stats.get(row.id) ?? NO_STATS, eligibilityFrom(cfg)));
   });
 
   // Liveness signal that does not depend on the work loop: a worker busy on

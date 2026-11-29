@@ -44,7 +44,7 @@ const mockGateConfig = {
 });
 
 test("/v1/config returns attestation_signing_key matching configured attestor", async () => {
-  const app = buildApp();
+  const app = await buildApp();
   const res = await app.inject({
     method: "GET",
     url: "/v1/config",
@@ -57,7 +57,7 @@ test("/v1/config returns attestation_signing_key matching configured attestor", 
 });
 
 test("stellar.toml includes VERITY_ATTESTATION_SIGNING_KEY", async () => {
-  const app = buildApp();
+  const app = await buildApp();
   const res = await app.inject({
     method: "GET",
     url: "/.well-known/stellar.toml",
