@@ -214,3 +214,20 @@ test("rankedLiveReexecutors logic with excluded agent preserves determinism amon
     ["acct-a", "acct-c", "acct-b"]
   );
 });
+
+test("with the submit ledger's hash the seed is sha256(chainSubmissionId | ledgerHash)", () => {
+  const hash = "abc123ledgerhash";
+  const seed = assignmentSeed("11111111-1111-1111-1111-111111111111", "7", hash);
+  assert.equal(seed, "dce4b0191f01667a7e5893daf130f5e7b0921aebda3fc46ef5a939e6c51766f8");
+  // The draft id, which the agent knows before signing, no longer matters...
+  assert.equal(assignmentSeed("22222222-2222-2222-2222-222222222222", "7", hash), seed);
+  // ...and another ledger gives another seed.
+  assert.notEqual(assignmentSeed("11111111-1111-1111-1111-111111111111", "7", "otherledgerhash"), seed);
+  assert.deepEqual(
+    rankBySeed(seed, ["acct-a", "acct-b", "acct-c", "acct-d"].map((stellar_account) => ({ stellar_account }))).map(
+      (r) => r.stellar_account
+    ),
+    ["acct-b", "acct-d", "acct-c", "acct-a"]
+  );
+});
+

@@ -5,6 +5,7 @@ import { dbTests, reset, setupTestDb, snapshot, teardownTestDb } from "../test/d
 import { insertMarketplace, insertReexecutor, insertSubmission, subscribe } from "../test/db-fixtures.js";
 import { db } from "../db.js";
 import { gateConfigSource } from "../chain/config.js";
+import { ledgerSource } from "../chain/ledger.js";
 import { handleEvent, indexerChain } from "./indexer.js";
 
 const closedAt = new Date("2026-11-22T10:00:00Z");
@@ -24,6 +25,8 @@ indexerChain.readSubmission = async () =>
     mismatch_votes: 0,
     resolution_method: { tag: "Pending", values: undefined },
   }) as any;
+ledgerSource.getLedgers = async ({ startLedger }: any) =>
+  ({ ledgers: [{ sequence: startLedger, hash: `hash-of-${startLedger}` }] }) as any;
 indexerChain.reexecutorInfo = async () => ({ active: true, approved: true, stake_amount: 4500n }) as any;
 indexerChain.finalizeOnChain = async () => {
   throw new Error("no test here should reach finalize()");

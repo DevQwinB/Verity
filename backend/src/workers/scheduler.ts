@@ -352,6 +352,7 @@ export async function purgeDraftsOnce(): Promise<number> {
     .select([
       "id",
       "agent_id",
+      "assignment_entropy",
       "task_type",
       "escrow_value",
       "min_challenger_bond",
@@ -384,8 +385,9 @@ export async function purgeDraftsOnce(): Promise<number> {
         now,
       });
 
-      if (decision === "adopt") {
-        const returnValue = tx && tx.status === "SUCCESS" && tx.returnValue ? scValToNative(tx.returnValue) : null;
+      // "adopt" is only decided for a successful transaction.
+      if (decision === "adopt" && tx?.status === "SUCCESS") {
+        const returnValue = tx.returnValue ? scValToNative(tx.returnValue) : null;
         if (typeof returnValue !== "bigint") {
           console.error(
             `[scheduler] relayed draft ${draft.id} (tx ${draft.chain_tx_hash}) succeeded on-chain but returned no u64 submission id; keeping draft for indexer`
@@ -394,7 +396,7 @@ export async function purgeDraftsOnce(): Promise<number> {
           continue;
         }
         const chainSubmissionId = returnValue.toString();
-        await adoptSubmission(draft, chainSubmissionId, draft.chain_tx_hash!);
+        await adoptSubmission(draft, chainSubmissionId, draft.chain_tx_hash!, tx.ledger);
         console.info(
           `[scheduler] adopted relayed draft ${draft.id} as chain submission #${chainSubmissionId} (tx ${draft.chain_tx_hash})`
         );

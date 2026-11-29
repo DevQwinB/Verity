@@ -5,6 +5,7 @@ import type { ConfigRecord } from "escrow-gate";
 import { db } from "../../db.js";
 import { env } from "../../config/env.js";
 import { getGateConfig } from "../../chain/config.js";
+import { ledgerHashOf, ledgerOfTransaction } from "../../chain/ledger.js";
 
 /** A retrieval submission gets a full quorum only when it was actually escalated:
  * its spot-check mismatched, a challenge was opened, or the agent was flagged. */
@@ -67,8 +68,16 @@ export function canCastVote(
   return stake !== null && stake >= rules.minStakeFloor;
 }
 
-export function assignmentSeed(submissionId: string, chainSubmissionId: string): string {
-  return createHash("sha256").update(`${submissionId}|${chainSubmissionId}`).digest("hex");
+/** The seed that orders re-executors for a submission.
+ *
+ * With `ledgerHash` (the hash of the ledger the submit transaction landed in)
+ * it is sha256(chainSubmissionId | ledgerHash): nobody knows that hash when
+ * the transaction is signed, so an agent cannot pick its spot-checker by trying
+ * drafts. Submissions adopted before the hash was recorded keep the old
+ * sha256(submissionId | chainSubmissionId). */
+export function assignmentSeed(submissionId: string, chainSubmissionId: string, ledgerHash?: string | null): string {
+  const input = ledgerHash ? `${chainSubmissionId}|${ledgerHash}` : `${submissionId}|${chainSubmissionId}`;
+  return createHash("sha256").update(input).digest("hex");
 }
 
 export function rankBySeed<T extends { stellar_account: string }>(seed: string, rows: T[]): T[] {
@@ -76,6 +85,52 @@ export function rankBySeed<T extends { stellar_account: string }>(seed: string, 
     .map((r) => ({ r, rank: createHash("sha256").update(`${seed}|${r.stellar_account}`).digest("hex") }))
     .sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0))
     .map(({ r }) => r);
+}
+
+/** The ledger hash that seeds this submission's assignments, recording it first
+ * if it is not recorded yet. Null only for a submission that was already
+ * assigned before hashes were recorded, which keeps its old seed.
+ *
+ * `submitLedger` is the ledger of the submit transaction, when the caller has
+ * it; otherwise it is asked of the RPC. Throws a TransientError if the chain
+ * cannot answer. */
+export async function assignmentEntropyOf(
+  sub: { id: string; chain_submission_id: string | null; chain_tx_hash: string | null; assignment_entropy: string | null },
+  submitLedger?: number
+): Promise<string | null> {
+  if (sub.assignment_entropy) return sub.assignment_entropy;
+
+  // Assigned under the old scheme: a replay row carrying the old seed, or a
+  // spot-check row with no seed at all.
+  const oldSeed = assignmentSeed(sub.id, sub.chain_submission_id!);
+  const oldReplay = await db
+    .selectFrom("replay")
+    .select("id")
+    .where("submission_id", "=", sub.id)
+    .where("assignment_seed", "=", oldSeed)
+    .executeTakeFirst();
+  const oldSpotCheck = await db
+    .selectFrom("spot_check")
+    .select("id")
+    .where("submission_id", "=", sub.id)
+    .where("assignment_seed", "is", null)
+    .executeTakeFirst();
+  if (oldReplay || oldSpotCheck) return null;
+
+  let ledger = submitLedger;
+  if (ledger === undefined) {
+    // Every path that records a chain id records the transaction hash with it.
+    if (!sub.chain_tx_hash) return null;
+    ledger = await ledgerOfTransaction(sub.chain_tx_hash);
+  }
+  const hash = await ledgerHashOf(ledger);
+  await db
+    .updateTable("submission")
+    .set({ assignment_entropy: hash })
+    .where("id", "=", sub.id)
+    .where("assignment_entropy", "is", null)
+    .execute();
+  return hash;
 }
 
 /** Drops the submitting agent's own account, which may also be staked as a
@@ -93,7 +148,8 @@ export function filterEligibleReexecutors<T extends { stellar_account: string }>
  * submission's deterministic order: staked at or above the contract's live
  * min_stake_floor, approved when the contract runs an allow-list, and with a
  * worker that polled for work recently. Ranking is by sha256(seed + account);
- * the seed is stored on each replay row so anyone can reproduce the selection.
+ * the seed and the ranked accounts are stored on each replay and spot_check row
+ * so anyone can reproduce the selection.
  *
  * Liveness matters because an assignment is a claim on a quorum seat: handing
  * one to an account that staked but runs no worker costs the submission its
@@ -131,18 +187,23 @@ async function assignNext(
       await db.selectFrom(table).select("reexecutor_id").where("submission_id", "=", submissionId).execute()
     ).map((row) => row.reexecutor_id)
   );
-  const next = (await rankedLiveReexecutors(seed, rules, agentId)).filter((r) => !taken.has(r.id)).slice(0, count);
+  const ranked = await rankedLiveReexecutors(seed, rules, agentId);
+  const next = ranked.filter((r) => !taken.has(r.id)).slice(0, count);
+  const audit = {
+    assignment_seed: seed,
+    candidate_accounts: JSON.stringify(ranked.map((r) => r.stellar_account)),
+  };
   for (const r of next) {
     if (table === "replay") {
       await db
         .insertInto("replay")
-        .values({ submission_id: submissionId, reexecutor_id: r.id, assignment_seed: seed })
+        .values({ submission_id: submissionId, reexecutor_id: r.id, ...audit })
         .onConflict((oc) => oc.columns(["submission_id", "reexecutor_id"]).doNothing())
         .execute();
     } else {
       await db
         .insertInto("spot_check")
-        .values({ submission_id: submissionId, reexecutor_id: r.id })
+        .values({ submission_id: submissionId, reexecutor_id: r.id, ...audit })
         .onConflict((oc) => oc.columns(["submission_id", "reexecutor_id"]).doNothing())
         .execute();
     }
@@ -177,7 +238,16 @@ export async function assignReplayJobs(params: {
 }) {
   if (params.taskType === "unverifiable") return;
   const { quorum, eligibility } = await votingRules();
-  const seed = assignmentSeed(params.submissionId, params.chainSubmissionId);
+  const sub = await db
+    .selectFrom("submission")
+    .select(["id", "chain_tx_hash", "assignment_entropy"])
+    .where("id", "=", params.submissionId)
+    .executeTakeFirstOrThrow();
+  const seed = assignmentSeed(
+    params.submissionId,
+    params.chainSubmissionId,
+    await assignmentEntropyOf({ ...sub, chain_submission_id: params.chainSubmissionId })
+  );
 
   if (params.taskType === "deterministic" || params.fullQuorum) {
     const held = await db
@@ -246,7 +316,7 @@ export async function escalateAgentPendingSubmissions(agentId: string, exceptSub
 export async function topUpAssignments(): Promise<number> {
   const open = await db
     .selectFrom("submission")
-    .select(["id", "chain_submission_id", "task_type", "status", "full_replay_requested_at", "agent_id"])
+    .select(["id", "chain_submission_id", "task_type", "status", "full_replay_requested_at", "agent_id", "assignment_entropy", "chain_tx_hash"])
     .where("status", "in", ["pending", "disputed"])
     .where("chain_submission_id", "is not", null)
     // Once the window has closed on an unchallenged submission the sweep
@@ -265,7 +335,16 @@ export async function topUpAssignments(): Promise<number> {
   let added = 0;
 
   for (const sub of open) {
-    const seed = assignmentSeed(sub.id, sub.chain_submission_id!);
+    // The relay route records the chain id before the indexer adopts the row,
+    // so the hash may still have to be looked up here. Without it, wait for
+    // the next tick rather than rank with a seed the agent could predict.
+    let seed: string;
+    try {
+      seed = assignmentSeed(sub.id, sub.chain_submission_id!, await assignmentEntropyOf(sub));
+    } catch (err) {
+      console.warn(`[assignment] submission ${sub.id} not topped up yet:`, err);
+      continue;
+    }
     const replays = await db
       .selectFrom("replay")
       .select([

@@ -6,6 +6,7 @@ import { server } from "../chain/rpc.js";
 import { env } from "../config/env.js";
 import { fromChainVerdict, fromChainResolution, fromChainResolutionMethod, challengeResolutionMethod } from "../chain/mappers.js";
 import {
+  assignmentEntropyOf,
   assignReplayJobs,
   escalateAgentPendingSubmissions,
   escalateToFullReplay,
@@ -195,7 +196,7 @@ export async function handleEvent(
           .executeTakeFirst();
       }
       if (row) {
-        await adoptSubmission(row, chainSubmissionId, txHash, v.escrow_value);
+        await adoptSubmission(row, chainSubmissionId, txHash, ledger, v.escrow_value);
       }
       break;
     }
@@ -523,6 +524,7 @@ export interface AdoptableSubmission {
   id: string;
   agent_id: string;
   task_type: TaskType;
+  assignment_entropy: string | null;
   escrow_value: string | null;
   min_challenger_bond: string | null;
   challenge_window_s: number;
@@ -536,8 +538,16 @@ export async function adoptSubmission(
   row: AdoptableSubmission,
   chainSubmissionId: string,
   txHash: string,
+  /** The ledger the submit transaction is in. */
+  ledger: number,
   escrowValue?: bigint
 ): Promise<void> {
+  // Before anything is written: without the ledger's hash the row is not
+  // adopted at all, and the event (or the purge pass) comes back to it.
+  await assignmentEntropyOf(
+    { ...row, chain_submission_id: chainSubmissionId, chain_tx_hash: txHash },
+    ledger
+  );
   const sub = await indexerChain.readSubmission(chainSubmissionId);
   await db
     .updateTable("submission")

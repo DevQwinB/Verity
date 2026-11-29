@@ -50,6 +50,7 @@ export interface Replay {
   reexecutor_id: string;
   status: ReplayStatus;
   assignment_seed: string | null;
+  candidate_accounts?: string[] | null;
   replay_output_hash: string | null;
   match: boolean | null;
   tx_hash: string | null;
@@ -65,6 +66,8 @@ export interface SpotCheck {
   id: string;
   submission_id: string;
   reexecutor_id: string;
+  assignment_seed?: string | null;
+  candidate_accounts?: string[] | null;
   sampled_at: string;
   result: SpotCheckResult | null;
   evidence: unknown;

@@ -179,8 +179,30 @@ Docker-free dev under `.pgdata/`. Tables: `marketplace`, `submission`,
 `submission_artifact`, `reexecutor`, `replay`, `spot_check`, `challenge`,
 `zk_proof`, `attestation_export`, `slashing_event`, `webhook_subscription`,
 `webhook_delivery`, `chain_cursor`.
-`replay.assignment_seed` stores the seed so anyone can reproduce an
-assignment.
+Assignments can be recomputed by anyone, see below.
+
+**Recomputing an assignment.** When the backend adopts a submission it stores
+the hash of the ledger the submit transaction is in as
+`submission.assignment_entropy`; nobody knows it when signing, so an agent
+cannot choose its spot-checker by trying drafts. All hashes below are SHA-256
+of the UTF-8 string, written as lowercase hex. `GET /v1/submissions/:id`
+returns every field named here.
+
+1. Take `chain_submission_id` and the submit transaction `chain_tx_hash`. Ask
+   any RPC for the transaction's ledger (`getTransaction`) and that ledger's
+   hash (`getLedgers`); it must equal `assignment_entropy`.
+2. `seed = sha256("<chain_submission_id>|<ledger hash>")`. It must equal the
+   `assignment_seed` of every `replays[]` and `spot_checks[]` row. (Submissions
+   assigned before this was introduced have no entropy and keep
+   `sha256("<submission id>|<chain_submission_id>")`.)
+3. `candidate_accounts` on a row lists the re-executors that were eligible and
+   online at that moment, ordered by `sha256("<seed>|<account>")` ascending.
+   Sort them again to check the order. The submitting agent is never in it.
+4. A row's re-executor is the first account in that order that did not already
+   hold a row of that kind for the submission when it was picked.
+
+Which accounts were online is the backend's own record and cannot be re-derived
+from the chain.
 
 ### Frontend (`frontend/`)
 

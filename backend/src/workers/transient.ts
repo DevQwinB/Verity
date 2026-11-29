@@ -29,12 +29,17 @@ function isTransientSqlState(code: string): boolean {
   );
 }
 
+/** A failure the thrower already knows to be the environment's, not the
+ * event's: the work must be retried until it succeeds, never skipped. */
+export class TransientError extends Error {}
+
 /** True when `err` came from the environment (network, database availability,
  * RPC overload) rather than from the event itself, so repeating the same work
  * later can succeed. The indexer retries these forever and only skips an event
  * whose failure is deterministic. */
 export function isTransientError(err: unknown, depth = 0): boolean {
   if (!err || typeof err !== "object" || depth > 3) return false;
+  if (err instanceof TransientError) return true;
   const e = err as {
     code?: unknown;
     status?: unknown;
