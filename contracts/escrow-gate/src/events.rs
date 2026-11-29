@@ -84,12 +84,16 @@ pub struct Finalized {
     pub verdict: Verdict,
 }
 
+/// The config future submissions will snapshot. Published by the constructor
+/// and by every update_config().
 #[contractevent]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigUpdated {
     pub config: ConfigRecord,
 }
 
+/// A re-executor's vote on a finalized submission stopped locking its stake.
+/// `open_attestations` is what is still locked.
 #[contractevent]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttestationLockReleased {
@@ -99,6 +103,10 @@ pub struct AttestationLockReleased {
     pub open_attestations: u32,
 }
 
+/// What finalize() paid out of the submission's bonds, published once even
+/// when some amounts are zero. `to_treasury` goes to the treasury address.
+/// A share set aside for winning voters is in none of the three; it leaves
+/// the contract later and is reported by VoterRewarded.
 #[contractevent]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BondSettled {
