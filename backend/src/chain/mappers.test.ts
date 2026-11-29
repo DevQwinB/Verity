@@ -4,11 +4,30 @@ import {
   fromChainVerdict,
   fromChainResolution,
   fromChainResolutionMethod,
+  challengeResolutionMethod,
   toChainTaskType,
   sha256Bytes,
   hex,
   bufFromHex,
+  escrowRefBytes,
 } from "./mappers.js";
+
+describe("escrowRefBytes", () => {
+  // example-marketplace-escrow's escrow_ref_for(7): the id, big-endian, in the last 8 bytes.
+  const forEscrow7 = "00".repeat(31) + "07";
+
+  it("passes 32 bytes of hex through, with or without 0x and in either case", () => {
+    assert.equal(escrowRefBytes(forEscrow7).toString("hex"), forEscrow7);
+    assert.equal(escrowRefBytes(`0x${forEscrow7}`).toString("hex"), forEscrow7);
+    assert.equal(escrowRefBytes("AB".repeat(32)).toString("hex"), "ab".repeat(32));
+  });
+
+  it("hashes any other reference", () => {
+    for (const ref of ["order-1234", "ab".repeat(31), "ab".repeat(33), `${forEscrow7} `, "zz".repeat(32)]) {
+      assert.deepEqual(escrowRefBytes(ref), sha256Bytes(ref), ref);
+    }
+  });
+});
 
 describe("fromChainVerdict", () => {
   const cases = [
@@ -37,7 +56,9 @@ describe("fromChainResolution", () => {
   const cases = [
     { name: "Upheld", expected: "upheld" },
     { name: "Rejected", expected: "rejected" },
+    { name: "Expired", expected: "expired" },
     { name: "None", expected: null },
+    { name: "Whatever", expected: null },
   ] as const;
 
   for (const { name, expected } of cases) {
@@ -98,6 +119,23 @@ describe("toChainTaskType", () => {
       tag: "Unverifiable",
       values: undefined,
     });
+  });
+});
+
+describe("challengeResolutionMethod", () => {
+  it("maps ReexecutionConsensus to reexecution_consensus", () => {
+    assert.equal(challengeResolutionMethod({ tag: "ReexecutionConsensus", values: undefined }), "reexecution_consensus");
+    assert.equal(challengeResolutionMethod(["ReexecutionConsensus"]), "reexecution_consensus");
+  });
+
+  it("maps ZkProof to zk_proof", () => {
+    assert.equal(challengeResolutionMethod({ tag: "ZkProof", values: undefined }), "zk_proof");
+  });
+
+  it("rejects WindowElapsed, None, or unknown variants as null", () => {
+    assert.equal(challengeResolutionMethod({ tag: "WindowElapsed", values: undefined }), null);
+    assert.equal(challengeResolutionMethod({ tag: "None", values: undefined }), null);
+    assert.equal(challengeResolutionMethod("Unknown"), null);
   });
 });
 
