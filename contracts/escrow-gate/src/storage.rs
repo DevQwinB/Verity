@@ -5,6 +5,12 @@ use verity_common::{ChallengeRecord, ConfigRecord, ReexecutorInfo, SubmissionRec
 #[derive(Clone)]
 pub enum DataKey {
     Admin,
+    /// The address `propose_admin` named, until it accepts or another
+    /// proposal replaces it.
+    PendingAdmin,
+    /// Where forfeited bonds and slashed stake are paid. The constructor
+    /// sets it to the admin; only `set_treasury` changes it.
+    Treasury,
     BondAsset,
     Config,
     NextSubmissionId,
@@ -17,6 +23,12 @@ pub enum DataKey {
     Reexecutor(Address),
     Slashed(u64, Address),
     AttestationReleased(u64, Address),
+    /// Everything set aside so far for the winning voters of a submission.
+    /// It only grows; what each voter has drawn is in RewardPaid.
+    RewardPool(u64),
+    /// The stake a vote was tallied with, fixed when it was cast.
+    VoteWeight(u64, Address),
+    RewardPaid(u64, Address),
 }
 
 // Persistent entries are extended generously on every touch so a submission
@@ -30,7 +42,7 @@ fn extend(e: &Env, key: &DataKey) {
         .extend_ttl(key, BUMP_THRESHOLD, BUMP_TO);
 }
 
-/// The instance entry holds the admin, config and id counter, and its TTL
+/// The instance entry holds the admin, treasury, config and id counter, and its TTL
 /// also covers the contract code. Called from every state-changing
 /// entrypoint so a deployment in use never has them archived.
 pub fn bump_instance(e: &Env) {
@@ -43,6 +55,26 @@ pub fn get_admin(e: &Env) -> Option<Address> {
 
 pub fn set_admin(e: &Env, admin: &Address) {
     e.storage().instance().set(&DataKey::Admin, admin);
+}
+
+pub fn get_pending_admin(e: &Env) -> Option<Address> {
+    e.storage().instance().get(&DataKey::PendingAdmin)
+}
+
+pub fn set_pending_admin(e: &Env, pending: &Address) {
+    e.storage().instance().set(&DataKey::PendingAdmin, pending);
+}
+
+pub fn clear_pending_admin(e: &Env) {
+    e.storage().instance().remove(&DataKey::PendingAdmin);
+}
+
+pub fn get_treasury(e: &Env) -> Option<Address> {
+    e.storage().instance().get(&DataKey::Treasury)
+}
+
+pub fn set_treasury(e: &Env, treasury: &Address) {
+    e.storage().instance().set(&DataKey::Treasury, treasury);
 }
 
 pub fn get_bond_asset(e: &Env) -> Option<Address> {
@@ -140,5 +172,44 @@ pub fn is_slashed(e: &Env, submission_id: u64, party: &Address) -> bool {
 pub fn mark_slashed(e: &Env, submission_id: u64, party: &Address) {
     let key = DataKey::Slashed(submission_id, party.clone());
     e.storage().persistent().set(&key, &true);
+    extend(e, &key);
+}
+
+pub fn get_reward_pool(e: &Env, submission_id: u64) -> i128 {
+    e.storage()
+        .persistent()
+        .get(&DataKey::RewardPool(submission_id))
+        .unwrap_or(0)
+}
+
+pub fn set_reward_pool(e: &Env, submission_id: u64, total: i128) {
+    let key = DataKey::RewardPool(submission_id);
+    e.storage().persistent().set(&key, &total);
+    extend(e, &key);
+}
+
+pub fn get_vote_weight(e: &Env, submission_id: u64, reexecutor: &Address) -> i128 {
+    e.storage()
+        .persistent()
+        .get(&DataKey::VoteWeight(submission_id, reexecutor.clone()))
+        .unwrap_or(0)
+}
+
+pub fn set_vote_weight(e: &Env, submission_id: u64, reexecutor: &Address, weight: i128) {
+    let key = DataKey::VoteWeight(submission_id, reexecutor.clone());
+    e.storage().persistent().set(&key, &weight);
+    extend(e, &key);
+}
+
+pub fn get_reward_paid(e: &Env, submission_id: u64, reexecutor: &Address) -> i128 {
+    e.storage()
+        .persistent()
+        .get(&DataKey::RewardPaid(submission_id, reexecutor.clone()))
+        .unwrap_or(0)
+}
+
+pub fn set_reward_paid(e: &Env, submission_id: u64, reexecutor: &Address, paid: i128) {
+    let key = DataKey::RewardPaid(submission_id, reexecutor.clone());
+    e.storage().persistent().set(&key, &paid);
     extend(e, &key);
 }
