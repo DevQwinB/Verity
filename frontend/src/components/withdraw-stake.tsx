@@ -125,8 +125,8 @@ export function WithdrawStake({
                   value={amountInput}
                   onChange={(e) => setAmountInput(e.target.value)}
                   placeholder={formatUnits(stakeStroops, asset.decimals)}
-              aria-describedby={amountError ? "withdraw-amount-error" : undefined}
-              aria-invalid={amountError ? true : undefined}
+                  aria-describedby={amountError ? "withdraw-amount-error" : undefined}
+                  aria-invalid={amountError ? true : undefined}
                   className="w-40 rounded-lg border border-border-strong bg-surface px-3 py-2 font-mono text-sm outline-none focus:border-accent"
                 />
                 <Button
