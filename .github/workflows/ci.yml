@@ -127,6 +127,9 @@ jobs:
       - name: Run migrations check
         env:
           DATABASE_URL: postgres://verity:verity@localhost:5432/verity
+          # The runner's pg_dump is older than the server and refuses to dump
+          # it, so use the one inside the Postgres 18 service container.
+          PG_DUMP: docker exec ${{ job.services.postgres.id }} pg_dump
         run: ./scripts/check_migrations.sh
 
   shellcheck:
