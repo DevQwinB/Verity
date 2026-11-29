@@ -12,7 +12,7 @@ import {
   type QueryResult,
 } from "kysely";
 import type { Database, SubmissionResolutionMethod, SubmissionStatus } from "@verity/db";
-import type { WebhookSubscriptionRecord } from "../webhooks/dispatcher.js";
+import type { EnqueuedWebhook, WebhookSubscriptionRecord } from "../webhooks/dispatcher.js";
 
 // verdict.ts imports db.ts and chain/actions.ts -> env.ts at module load time.
 // Set every required field before its first dynamic import so a developer's
@@ -31,7 +31,6 @@ Object.assign(process.env, {
 });
 
 const { recordTerminalVerdict, buildVerdictWebhookPayload } = await import("./verdict.js");
-const { dispatchWebhook } = await import("../webhooks/dispatcher.js");
 
 interface FakeSubmissionRow {
   id: string;
@@ -67,6 +66,8 @@ function createHarness(initial: {
   const subscriptions = initial.subscriptions.map((s) => ({ ...s, events: [...s.events] }));
   const challenges = (initial.challenges ?? []).map((c) => ({ ...c }));
   const deliveries: RecordedDelivery[] = [];
+  /** Order of chain reads, transaction boundaries and delivery inserts. */
+  const calls: string[] = [];
 
   const connection: DatabaseConnection = {
     async executeQuery<R>(compiled: CompiledQuery): Promise<QueryResult<R>> {
@@ -133,6 +134,13 @@ function createHarness(initial: {
         return { rows };
       }
 
+      if (sql.startsWith('insert into "webhook_delivery" ("subscription_id", "event_type", "payload")')) {
+        const [subscriptionId, eventType, payload] = parameters as [string, string, unknown];
+        calls.push("insert delivery");
+        const row = { id: `delivery-${calls.length}`, subscription_id: subscriptionId, event_type: eventType, payload };
+        return { rows: [row as unknown as R] };
+      }
+
       throw new Error(`Unexpected SQL in verdict test harness: ${sql}`);
     },
     async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {
@@ -145,8 +153,12 @@ function createHarness(initial: {
     async acquireConnection() {
       return connection;
     },
-    async beginTransaction() {},
-    async commitTransaction() {},
+    async beginTransaction() {
+      calls.push("begin");
+    },
+    async commitTransaction() {
+      calls.push("commit");
+    },
     async rollbackTransaction() {},
     async releaseConnection() {},
     async destroy() {},
@@ -161,23 +173,22 @@ function createHarness(initial: {
     },
   });
 
-  const readSubmission = async () =>
-    ({ resolution_method: initial.chainResolutionMethod ?? { tag: "WindowElapsed" } }) as any;
+  const readSubmission = async () => {
+    calls.push("chain read");
+    return { resolution_method: initial.chainResolutionMethod ?? { tag: "WindowElapsed" } } as any;
+  };
 
-  const dispatch = async (marketplaceId: string, eventType: string, payload: unknown) => {
-    await dispatchWebhook(marketplaceId, eventType, payload, {
-      db: fakeDb,
-      deliver: async (sub, ev, body) => {
-        deliveries.push({ subscriptionId: sub.id, eventType: ev, payload: body });
-      },
-    });
+  const attemptDelivery = async ({ delivery, subscription }: EnqueuedWebhook) => {
+    calls.push("send");
+    deliveries.push({ subscriptionId: subscription.id, eventType: delivery.event_type, payload: delivery.payload });
   };
 
   return {
     submissions,
     challenges,
     deliveries,
-    deps: { db: fakeDb, readSubmission, dispatchWebhook: dispatch },
+    calls,
+    deps: { db: fakeDb, readSubmission, attemptDelivery },
   };
 }
 
@@ -224,7 +235,7 @@ test("transitioning to expired_unverified delivers once to subscribed hooks and 
 
   const txHash = "a".repeat(64);
   await recordTerminalVerdict(SUBMISSION_ID, "expired_unverified", txHash, undefined, harness.deps);
-  // Allow background Promise.allSettled in dispatchWebhook to settle.
+  // Allow background Promise.allSettled in sendEnqueued to settle.
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.deepEqual(harness.deliveries, [
@@ -345,6 +356,19 @@ test("non-terminal statuses are ignored and dispatch no webhook", async () => {
 
   assert.equal(harness.deliveries.length, 0);
   assert.equal(harness.submissions[0]!.status, "pending");
+});
+
+test("the chain is read before the transaction opens and delivery is sent after it commits", async () => {
+  const harness = createHarness({
+    submissions: [makeSub()],
+    subscriptions: [makeWebhook({ id: "sub-1", events: ["submission.verified"] })],
+    chainResolutionMethod: { tag: "ReexecutionConsensus" },
+  });
+
+  await recordTerminalVerdict(SUBMISSION_ID, "verified", "tx", undefined, harness.deps);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(harness.calls, ["chain read", "begin", "insert delivery", "commit", "send"]);
 });
 
 test("buildVerdictWebhookPayload creates complete payload for verified consensus verdict", () => {

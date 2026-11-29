@@ -2,7 +2,7 @@ import "../test/env-setup.js";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { dbTests, reset, setupTestDb, snapshot, teardownTestDb } from "../test/db-harness.js";
-import { insertMarketplace, insertReexecutor, insertSubmission } from "../test/db-fixtures.js";
+import { insertMarketplace, insertReexecutor, insertSubmission, subscribe } from "../test/db-fixtures.js";
 import { db } from "../db.js";
 import { gateConfigSource } from "../chain/config.js";
 import { handleEvent, indexerChain } from "./indexer.js";
@@ -91,16 +91,7 @@ test("replay_attested twice records one vote", dbTests, async () => {
 
 test("challenge_opened twice records one challenge and one set of webhook rows", dbTests, async () => {
   const sub = await adopted();
-  await db
-    .insertInto("webhook_subscription")
-    .values({
-      marketplace_id: marketplaceId,
-      url: "https://127.0.0.1:1/hook",
-      secret: "secret",
-      events: ["submission.disputed"],
-      active: true,
-    })
-    .execute();
+  await subscribe(marketplaceId, ["submission.disputed"]);
 
   await handleEvent(["challenge_opened", 1n], { challenger: "GCHALLENGER", bond: 500n }, 100, "chal_tx", closedAt);
   // The send happens in the background; let it settle before comparing rows.
