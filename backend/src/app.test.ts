@@ -32,6 +32,7 @@ Object.assign(process.env, {
 
 const { buildApp } = await import("./app.js");
 const { issueJwt, sep10SigningKey } = await import("./auth/sep10.js");
+const { attestationSigningKey } = await import("./modules/attestations/export.js");
 const { webAuthEndpoint } = await import("./config/env.js");
 const { HttpError } = await import("./http-error.js");
 const { db } = await import("./db.js");
@@ -228,6 +229,7 @@ test("GET /.well-known/stellar.toml advertises the SEP-10 endpoint with CORS *",
     `NETWORK_PASSPHRASE="Test SDF Network ; September 2015"`,
     `WEB_AUTH_ENDPOINT="${webAuthEndpoint}"`,
     `SIGNING_KEY="${sep10SigningKey}"`,
+    `VERITY_ATTESTATION_SIGNING_KEY="${attestationSigningKey}"`,
   ]);
   assert.equal(webAuthEndpoint.endsWith("://localhost:3001/auth"), true);
 });
