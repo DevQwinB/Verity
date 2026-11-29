@@ -1,16 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import type { EnqueuedWebhook } from "../webhooks/dispatcher.js";
+import {
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type CompiledQuery,
+  type DatabaseConnection,
+  type Driver,
+  type QueryResult,
+} from "kysely";
+import type { Database, SubmissionResolutionMethod, SubmissionStatus } from "@verity/db";
+import type { EnqueuedWebhook, WebhookSubscriptionRecord } from "../webhooks/dispatcher.js";
 
-const contractId = StrKey.encodeContract(Buffer.alloc(32));
-
+// verdict.ts imports db.ts and chain/actions.ts -> env.ts at module load time.
+// Set every required field before its first dynamic import so a developer's
+// backend/.env is never used.
 Object.assign(process.env, {
-  SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org",
+  SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org", // never contacted
   NETWORK_PASSPHRASE: "Test SDF Network ; September 2015",
-  ESCROW_GATE_CONTRACT_ID: contractId,
-  ZK_VERIFIER_REGISTRY_CONTRACT_ID: contractId,
-  BOND_ASSET_CONTRACT_ID: contractId,
+  ESCROW_GATE_CONTRACT_ID: StrKey.encodeContract(Buffer.alloc(32)),
+  ZK_VERIFIER_REGISTRY_CONTRACT_ID: StrKey.encodeContract(Buffer.alloc(32)),
+  BOND_ASSET_CONTRACT_ID: StrKey.encodeContract(Buffer.alloc(32)),
   DATABASE_URL: "postgres://unused:unused@127.0.0.1:1/unused",
   KEEPER_SECRET_KEY: Keypair.random().secret(),
   JWT_SECRET: "a".repeat(32),
@@ -18,297 +30,403 @@ Object.assign(process.env, {
   HOME_DOMAIN: "localhost",
 });
 
-const { recordTerminalVerdict } = await import("./verdict.js");
+const { recordTerminalVerdict, buildVerdictWebhookPayload } = await import("./verdict.js");
 
-interface FakeSubmission {
+interface FakeSubmissionRow {
   id: string;
-  status: string;
   marketplace_id: string;
+  status: SubmissionStatus;
   chain_submission_id: string | null;
-  resolution_method: string | null;
+  escrow_ref: string;
+  resolution_method: SubmissionResolutionMethod | null;
   finalize_tx_hash: string | null;
   updated_at: Date;
 }
 
-function createMockDb(initial: FakeSubmission[]) {
-  const submissions = new Map<string, FakeSubmission>(initial.map((s) => [s.id, { ...s }]));
-  let inTransaction = false;
+interface FakeChallengeRow {
+  id: string;
+  submission_id: string;
+  resolved_at: Date | null;
+  resolution?: string | null;
+}
 
-  const createOps = () => ({
-    updateTable: (table: string) => {
-      if (table === "submission") {
-        let updateSet: any = {};
-        let targetId: string | null = null;
-        let notStatus: string | null = null;
+interface RecordedDelivery {
+  subscriptionId: string;
+  eventType: string;
+  payload: unknown;
+}
 
-        const builder: any = {
-          set: (vals: any) => {
-            updateSet = vals;
-            return builder;
-          },
-          where: (col: string, op: string, val: any) => {
-            if (col === "id" && op === "=") targetId = val;
-            if (col === "status" && op === "!=") notStatus = val;
-            return builder;
-          },
-          returningAll: () => builder,
-          executeTakeFirst: async () => {
-            if (!targetId) return undefined;
-            const existing = submissions.get(targetId);
-            if (!existing) return undefined;
-            if (notStatus && existing.status === notStatus) {
-              return undefined;
-            }
-            const updated = { ...existing, ...updateSet };
-            submissions.set(targetId, updated);
-            return updated;
-          },
-          execute: async () => {
-            if (!targetId) return;
-            const existing = submissions.get(targetId);
-            if (!existing) return;
-            submissions.set(targetId, { ...existing, ...updateSet });
-          },
-        };
-        return builder;
+function createHarness(initial: {
+  submissions: FakeSubmissionRow[];
+  subscriptions: WebhookSubscriptionRecord[];
+  challenges?: FakeChallengeRow[];
+  chainResolutionMethod?: { tag: string };
+}) {
+  const submissions = initial.submissions.map((s) => ({ ...s }));
+  const subscriptions = initial.subscriptions.map((s) => ({ ...s, events: [...s.events] }));
+  const challenges = (initial.challenges ?? []).map((c) => ({ ...c }));
+  const deliveries: RecordedDelivery[] = [];
+  /** Order of chain reads, transaction boundaries and delivery inserts. */
+  const calls: string[] = [];
+
+  const connection: DatabaseConnection = {
+    async executeQuery<R>(compiled: CompiledQuery): Promise<QueryResult<R>> {
+      const { sql, parameters } = compiled;
+
+      if (
+        sql.startsWith(
+          'update "submission" set "status" = $1, "resolution_method" = $2, "finalize_tx_hash" = $3, "updated_at" = $4 where "id" = $5 and "status" != $6'
+        )
+      ) {
+        const [newStatus, resolutionMethod, finalizeTxHash, updatedAt, id, notStatus] = parameters as [
+          SubmissionStatus,
+          SubmissionResolutionMethod | null,
+          string | null,
+          Date,
+          string,
+          SubmissionStatus,
+        ];
+        const row = submissions.find((s) => s.id === id && s.status !== notStatus);
+        if (!row) return { rows: [] };
+        row.status = newStatus;
+        row.resolution_method = resolutionMethod;
+        row.finalize_tx_hash = finalizeTxHash;
+        row.updated_at = updatedAt;
+        return { rows: [{ ...row } as unknown as R] };
       }
-      if (table === "challenge") {
-        const builder: any = {
-          set: () => builder,
-          where: () => builder,
-          execute: async () => {},
-        };
-        return builder;
+
+      if (sql.startsWith('select * from "submission" where "id" = $1')) {
+        const [id] = parameters as [string];
+        const row = submissions.find((s) => s.id === id);
+        return { rows: row ? [{ ...row } as unknown as R] : [] };
       }
-      throw new Error(`Unexpected table: ${table}`);
+
+      if (sql.startsWith('update "submission" set "resolution_method" = $1, "finalize_tx_hash" = $2 where "id" = $3')) {
+        const [resolutionMethod, finalizeTxHash, id] = parameters as [
+          SubmissionResolutionMethod | null,
+          string | null,
+          string,
+        ];
+        const row = submissions.find((s) => s.id === id);
+        if (row) {
+          row.resolution_method = resolutionMethod;
+          row.finalize_tx_hash = finalizeTxHash;
+        }
+        return { rows: [] };
+      }
+
+      if (sql.startsWith('update "challenge" set "resolved_at" = $1, "resolution" = $2 where "submission_id" = $3 and "resolved_at" is null')) {
+        const [resolvedAt, resolution, submissionId] = parameters as [Date, string, string];
+        for (const ch of challenges) {
+          if (ch.submission_id === submissionId && ch.resolved_at === null) {
+            ch.resolved_at = resolvedAt;
+            ch.resolution = resolution;
+          }
+        }
+        return { rows: [] };
+      }
+
+      if (sql.startsWith('select * from "webhook_subscription" where "marketplace_id" = $1 and "active" = $2')) {
+        const [marketplaceId, active] = parameters as [string, boolean];
+        const rows = subscriptions
+          .filter((s) => s.marketplace_id === marketplaceId && s.active === active)
+          .map((s) => ({ ...s, events: [...s.events] }) as unknown as R);
+        return { rows };
+      }
+
+      if (sql.startsWith('insert into "webhook_delivery" ("subscription_id", "event_type", "payload")')) {
+        const [subscriptionId, eventType, payload] = parameters as [string, string, unknown];
+        calls.push("insert delivery");
+        const row = { id: `delivery-${calls.length}`, subscription_id: subscriptionId, event_type: eventType, payload };
+        return { rows: [row as unknown as R] };
+      }
+
+      throw new Error(`Unexpected SQL in verdict test harness: ${sql}`);
     },
-    selectFrom: (table: string) => {
-      if (table === "submission") {
-        let targetId: string | null = null;
-        const builder: any = {
-          selectAll: () => builder,
-          where: (col: string, op: string, val: any) => {
-            if (col === "id" && op === "=") targetId = val;
-            return builder;
-          },
-          executeTakeFirst: async () => {
-            if (!targetId) return undefined;
-            return submissions.get(targetId);
-          },
-        };
-        return builder;
-      }
-      throw new Error(`Unexpected table: ${table}`);
+    async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {
+      throw new Error("streamQuery not implemented in verdict test harness");
+    },
+  };
+
+  const driver: Driver = {
+    async init() {},
+    async acquireConnection() {
+      return connection;
+    },
+    async beginTransaction() {
+      calls.push("begin");
+    },
+    async commitTransaction() {
+      calls.push("commit");
+    },
+    async rollbackTransaction() {},
+    async releaseConnection() {},
+    async destroy() {},
+  };
+
+  const fakeDb = new Kysely<Database>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => driver,
+      createIntrospector: (dbInstance) => new PostgresIntrospector(dbInstance),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
     },
   });
+
+  const readSubmission = async () => {
+    calls.push("chain read");
+    return { resolution_method: initial.chainResolutionMethod ?? { tag: "WindowElapsed" } } as any;
+  };
+
+  const attemptDelivery = async ({ delivery, subscription }: EnqueuedWebhook) => {
+    calls.push("send");
+    deliveries.push({ subscriptionId: subscription.id, eventType: delivery.event_type, payload: delivery.payload });
+  };
 
   return {
     submissions,
-    getInTransaction: () => inTransaction,
-    transaction: () => ({
-      execute: async <T>(callback: (trx: any) => Promise<T>): Promise<T> => {
-        inTransaction = true;
-        const snapshot = new Map(Array.from(submissions.entries()).map(([k, v]) => [k, { ...v }]));
-        try {
-          const res = await callback(createOps());
-          inTransaction = false;
-          return res;
-        } catch (err) {
-          submissions.clear();
-          for (const [k, v] of snapshot.entries()) {
-            submissions.set(k, v);
-          }
-          inTransaction = false;
-          throw err;
-        }
-      },
-    }),
-    ...createOps(),
+    challenges,
+    deliveries,
+    calls,
+    deps: { db: fakeDb, readSubmission, attemptDelivery },
   };
 }
 
-test("if enqueueWebhook fails, the status transition rolls back and the next call retries both", async () => {
-  const subId = "sub-test-1";
-  const mockDb = createMockDb([
+const MARKETPLACE_A = "11111111-1111-4111-8111-111111111111";
+const MARKETPLACE_B = "22222222-2222-4222-8222-222222222222";
+const SUBMISSION_ID = "33333333-3333-4333-8333-333333333333";
+
+function makeSub(overrides: Partial<FakeSubmissionRow> = {}): FakeSubmissionRow {
+  return {
+    id: SUBMISSION_ID,
+    marketplace_id: MARKETPLACE_A,
+    status: "pending",
+    chain_submission_id: "42",
+    escrow_ref: "escrow-ref-1",
+    resolution_method: null,
+    finalize_tx_hash: null,
+    updated_at: new Date("2026-10-25T00:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+function makeWebhook(overrides: Partial<WebhookSubscriptionRecord> & { id: string }): WebhookSubscriptionRecord {
+  return {
+    marketplace_id: MARKETPLACE_A,
+    url: "https://example.org/hook",
+    secret: "super-secret-token",
+    events: ["submission.expired_unverified"],
+    active: true,
+    ...overrides,
+  };
+}
+
+test("transitioning to expired_unverified delivers once to subscribed hooks and never to others", async () => {
+  const harness = createHarness({
+    submissions: [makeSub()],
+    subscriptions: [
+      makeWebhook({ id: "sub-expired-only", events: ["submission.expired_unverified"] }),
+      makeWebhook({ id: "sub-all-verdicts", events: ["submission.verified", "submission.slashed", "submission.expired_unverified"] }),
+      makeWebhook({ id: "sub-verified-slashed-only", events: ["submission.verified", "submission.slashed", "submission.disputed"] }),
+      makeWebhook({ id: "sub-inactive", events: ["submission.expired_unverified"], active: false }),
+      makeWebhook({ id: "sub-other-marketplace", marketplace_id: MARKETPLACE_B, events: ["submission.expired_unverified"] }),
+    ],
+  });
+
+  const txHash = "a".repeat(64);
+  await recordTerminalVerdict(SUBMISSION_ID, "expired_unverified", txHash, undefined, harness.deps);
+  // Allow background Promise.allSettled in sendEnqueued to settle.
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(harness.deliveries, [
     {
-      id: subId,
-      status: "pending",
-      marketplace_id: "mkt-1",
-      chain_submission_id: "1",
-      resolution_method: null,
-      finalize_tx_hash: null,
-      updated_at: new Date(),
+      subscriptionId: "sub-expired-only",
+      eventType: "submission.expired_unverified",
+      payload: {
+        submission_id: SUBMISSION_ID,
+        chain_submission_id: "42",
+        escrow_ref: "escrow-ref-1",
+        status: "expired_unverified",
+        resolution_method: "window_elapsed",
+        tx_hash: txHash,
+      },
+    },
+    {
+      subscriptionId: "sub-all-verdicts",
+      eventType: "submission.expired_unverified",
+      payload: {
+        submission_id: SUBMISSION_ID,
+        chain_submission_id: "42",
+        escrow_ref: "escrow-ref-1",
+        status: "expired_unverified",
+        resolution_method: "window_elapsed",
+        tx_hash: txHash,
+      },
     },
   ]);
 
-  let shouldFailEnqueue = true;
-  let enqueueCalls = 0;
-  const attemptedDeliveries: string[] = [];
-
-  const fakeEnqueue = async (_trx: any, _mktId: string, _eventType: string, _payload: any): Promise<EnqueuedWebhook[]> => {
-    enqueueCalls++;
-    if (shouldFailEnqueue) {
-      throw new Error("57P01: Postgres connection lost during webhook delivery insert");
-    }
-    return [
-      {
-        delivery: {
-          id: "del-1",
-          subscription_id: "sub-sub-1",
-          event_type: "submission.verified",
-          payload: { submission_id: subId },
-          status: "pending",
-          attempts: 0,
-          last_attempt_at: null,
-          response_code: null,
-          created_at: new Date() as any,
-        },
-        subscription: {
-          id: "sub-sub-1",
-          marketplace_id: "mkt-1",
-          url: "https://example.com/webhook",
-          secret: "secret123",
-          events: ["submission.verified"],
-          active: true,
-        },
-      },
-    ];
-  };
-
-  const fakeAttempt = async (delivery: any) => {
-    attemptedDeliveries.push(delivery.id);
-  };
-
-  const fakeReadSubmission = async () => null;
-
-  // First call: enqueue fails
-  await assert.rejects(
-    recordTerminalVerdict(subId, "verified", "tx-123", {
-      db: mockDb as any,
-      enqueueWebhook: fakeEnqueue as any,
-      attemptDelivery: fakeAttempt as any,
-      readSubmission: fakeReadSubmission as any,
-    }),
-    /57P01/
-  );
-
-  // Status must NOT be committed due to rollback
-  assert.equal(mockDb.submissions.get(subId)?.status, "pending");
-  assert.equal(enqueueCalls, 1);
-  assert.equal(attemptedDeliveries.length, 0);
-
-  // Next call: enqueue succeeds
-  shouldFailEnqueue = false;
-  await recordTerminalVerdict(subId, "verified", "tx-123", {
-    db: mockDb as any,
-    enqueueWebhook: fakeEnqueue as any,
-    attemptDelivery: fakeAttempt as any,
-    readSubmission: fakeReadSubmission as any,
-  });
-
-  // Now both the status transition and delivery rows are committed
-  assert.equal(mockDb.submissions.get(subId)?.status, "verified");
-  assert.equal(enqueueCalls, 2);
-  assert.deepEqual(attemptedDeliveries, ["del-1"]);
+  // Repeating recordTerminalVerdict once already terminal must not fire again.
+  await recordTerminalVerdict(SUBMISSION_ID, "expired_unverified", txHash, undefined, harness.deps);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(harness.deliveries.length, 2);
 });
 
-test("exactly one set of delivery rows is created across multiple concurrent calls", async () => {
-  const subId = "sub-test-2";
-  const mockDb = createMockDb([
+test("expired_unverified without txHash sends tx_hash: null, fills resolution_method, and closes open challenges", async () => {
+  const harness = createHarness({
+    submissions: [makeSub({ status: "disputed" })],
+    subscriptions: [makeWebhook({ id: "sub-expired", events: ["submission.expired_unverified"] })],
+    challenges: [{ id: "ch-1", submission_id: SUBMISSION_ID, resolved_at: null }],
+    chainResolutionMethod: { tag: "WindowElapsed" },
+  });
+
+  await recordTerminalVerdict(SUBMISSION_ID, "expired_unverified", undefined, undefined, harness.deps);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(harness.deliveries, [
     {
-      id: subId,
-      status: "pending",
-      marketplace_id: "mkt-1",
-      chain_submission_id: "2",
-      resolution_method: null,
-      finalize_tx_hash: null,
-      updated_at: new Date(),
+      subscriptionId: "sub-expired",
+      eventType: "submission.expired_unverified",
+      payload: {
+        submission_id: SUBMISSION_ID,
+        chain_submission_id: "42",
+        escrow_ref: "escrow-ref-1",
+        status: "expired_unverified",
+        resolution_method: "window_elapsed",
+        tx_hash: null,
+      },
     },
   ]);
-
-  let enqueueCalls = 0;
-  const attemptedDeliveries: string[] = [];
-
-  const fakeEnqueue = async (_trx: any): Promise<EnqueuedWebhook[]> => {
-    enqueueCalls++;
-    return [
-      {
-        delivery: {
-          id: `del-${enqueueCalls}`,
-          subscription_id: "sub-sub-1",
-          event_type: "submission.verified",
-          payload: { submission_id: subId },
-          status: "pending",
-          attempts: 0,
-          last_attempt_at: null,
-          response_code: null,
-          created_at: new Date() as any,
-        },
-        subscription: {
-          id: "sub-sub-1",
-          marketplace_id: "mkt-1",
-          url: "https://example.com/webhook",
-          secret: "secret123",
-          events: ["submission.verified"],
-          active: true,
-        },
-      },
-    ];
-  };
-
-  const fakeAttempt = async (delivery: any) => {
-    attemptedDeliveries.push(delivery.id);
-  };
-
-  const fakeReadSubmission = async () => null;
-
-  // First call (e.g. from indexer)
-  await recordTerminalVerdict(subId, "verified", "tx-1", {
-    db: mockDb as any,
-    enqueueWebhook: fakeEnqueue as any,
-    attemptDelivery: fakeAttempt as any,
-    readSubmission: fakeReadSubmission as any,
-  });
-
-  // Second call (e.g. from scheduler reconcile)
-  await recordTerminalVerdict(subId, "verified", "tx-1", {
-    db: mockDb as any,
-    enqueueWebhook: fakeEnqueue as any,
-    attemptDelivery: fakeAttempt as any,
-    readSubmission: fakeReadSubmission as any,
-  });
-
-  // Exactly one enqueue was executed
-  assert.equal(enqueueCalls, 1);
-  assert.deepEqual(attemptedDeliveries, ["del-1"]);
+  assert.equal(harness.submissions[0]!.resolution_method, "window_elapsed");
+  assert.equal(harness.submissions[0]!.finalize_tx_hash, null);
+  assert.ok(harness.challenges[0]!.resolved_at instanceof Date);
+  assert.equal(harness.challenges[0]!.resolution, "expired");
 });
 
-test("readSubmission is executed outside the transaction", async () => {
-  const subId = "sub-test-3";
-  const mockDb = createMockDb([
-    {
-      id: subId,
-      status: "pending",
-      marketplace_id: "mkt-1",
-      chain_submission_id: "3",
-      resolution_method: null,
-      finalize_tx_hash: null,
-      updated_at: new Date(),
-    },
-  ]);
+test("verified and slashed continue to dispatch with the same payload shape", async () => {
+  for (const terminal of ["verified", "slashed"] as const) {
+    const harness = createHarness({
+      submissions: [makeSub()],
+      subscriptions: [
+        makeWebhook({ id: `sub-${terminal}`, events: [`submission.${terminal}`] }),
+        makeWebhook({ id: "sub-expired-only", events: ["submission.expired_unverified"] }),
+      ],
+      chainResolutionMethod: { tag: "ReexecutionConsensus" },
+    });
 
-  let readInsideTx: boolean | null = null;
-  const fakeReadSubmission = async () => {
-    readInsideTx = mockDb.getInTransaction();
-    return null;
-  };
+    const txHash = "b".repeat(64);
+    await recordTerminalVerdict(SUBMISSION_ID, terminal, txHash, undefined, harness.deps);
+    await new Promise((resolve) => setImmediate(resolve));
 
-  await recordTerminalVerdict(subId, "verified", "tx-3", {
-    db: mockDb as any,
-    enqueueWebhook: (async () => []) as any,
-    attemptDelivery: (async () => {}) as any,
-    readSubmission: fakeReadSubmission as any,
+    assert.deepEqual(harness.deliveries, [
+      {
+        subscriptionId: `sub-${terminal}`,
+        eventType: `submission.${terminal}`,
+        payload: {
+          submission_id: SUBMISSION_ID,
+          chain_submission_id: "42",
+          escrow_ref: "escrow-ref-1",
+          status: terminal,
+          resolution_method: "reexecution_consensus",
+          tx_hash: txHash,
+        },
+      },
+    ]);
+  }
+});
+
+test("non-terminal statuses are ignored and dispatch no webhook", async () => {
+  const harness = createHarness({
+    submissions: [makeSub()],
+    subscriptions: [
+      makeWebhook({
+        id: "sub-all",
+        events: [
+          "submission.verified",
+          "submission.slashed",
+          "submission.expired_unverified",
+          "submission.disputed",
+        ],
+      }),
+    ],
   });
 
-  assert.equal(readInsideTx, false, "readSubmission must be called outside the transaction");
+  await recordTerminalVerdict(SUBMISSION_ID, "pending", null, undefined, harness.deps);
+  await recordTerminalVerdict(SUBMISSION_ID, "disputed", null, undefined, harness.deps);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(harness.deliveries.length, 0);
+  assert.equal(harness.submissions[0]!.status, "pending");
+});
+
+test("the chain is read before the transaction opens and delivery is sent after it commits", async () => {
+  const harness = createHarness({
+    submissions: [makeSub()],
+    subscriptions: [makeWebhook({ id: "sub-1", events: ["submission.verified"] })],
+    chainResolutionMethod: { tag: "ReexecutionConsensus" },
+  });
+
+  await recordTerminalVerdict(SUBMISSION_ID, "verified", "tx", undefined, harness.deps);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(harness.calls, ["chain read", "begin", "insert delivery", "commit", "send"]);
+});
+
+test("buildVerdictWebhookPayload creates complete payload for verified consensus verdict", () => {
+  const sub = {
+    id: "11111111-1111-4111-8111-111111111111",
+    chain_submission_id: "42",
+    escrow_ref: "escrow-order-123",
+    resolution_method: "reexecution_consensus" as const,
+  };
+
+  const payload = buildVerdictWebhookPayload(sub, "verified", "0xabc123");
+
+  assert.deepEqual(payload, {
+    submission_id: "11111111-1111-4111-8111-111111111111",
+    chain_submission_id: "42",
+    escrow_ref: "escrow-order-123",
+    status: "verified",
+    resolution_method: "reexecution_consensus",
+    tx_hash: "0xabc123",
+  });
+});
+
+test("buildVerdictWebhookPayload creates complete payload for slashed verdict with null tx_hash", () => {
+  const sub = {
+    id: "22222222-2222-4222-8222-222222222222",
+    chain_submission_id: "99",
+    escrow_ref: "escrow-order-456",
+    resolution_method: "window_elapsed" as const,
+  };
+
+  const payload = buildVerdictWebhookPayload(sub, "slashed", null);
+
+  assert.deepEqual(payload, {
+    submission_id: "22222222-2222-4222-8222-222222222222",
+    chain_submission_id: "99",
+    escrow_ref: "escrow-order-456",
+    status: "slashed",
+    resolution_method: "window_elapsed",
+    tx_hash: null,
+  });
+});
+
+test("buildVerdictWebhookPayload handles optional fields when null or undefined", () => {
+  const sub = {
+    id: "33333333-3333-4333-8333-333333333333",
+    chain_submission_id: null,
+    escrow_ref: "escrow-order-789",
+    resolution_method: null,
+  };
+
+  const payload = buildVerdictWebhookPayload(sub, "verified", undefined);
+
+  assert.deepEqual(payload, {
+    submission_id: "33333333-3333-4333-8333-333333333333",
+    chain_submission_id: null,
+    escrow_ref: "escrow-order-789",
+    status: "verified",
+    resolution_method: null,
+    tx_hash: null,
+  });
 });

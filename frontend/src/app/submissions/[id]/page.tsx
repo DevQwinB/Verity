@@ -2,16 +2,24 @@ import { cache } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, unstable_rethrow } from "next/navigation";
-import { backendGetOrNull } from "../../../lib/server-api";
-import type { Artifact, Attestation, SubmissionDetail, ProofStatus } from "../../../lib/types";
+import { backendGet, backendGetOrNull } from "../../../lib/server-api";
+import type { Artifact, Attestation, GateConfig, SubmissionDetail, ProofStatus } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
 import { VerdictBadge } from "../../../components/verdict-badge";
 import { AutoRefresh } from "../../../components/auto-refresh";
-import { stroopsToXlm, truncateMiddle, formatDuration, formatRelativeTime, windowDeadlineIso } from "../../../lib/format";
-import { TESTNET_EXPLORER_ACCOUNT, TESTNET_EXPLORER_TX } from "../../../lib/config";
+import {
+  truncateMiddle,
+  formatDuration,
+  formatRelativeTime,
+  recordedWindowDeadlineIso,
+  formatUnits,
+  resolveBondAsset,
+} from "../../../lib/format";
+import { explorerUrl, NETWORK_PASSPHRASE } from "../../../lib/config";
 import { ChallengeWindowCountdown } from "../../../components/challenge-window-countdown";
 import { OpenChallengeButton } from "../../../components/open-challenge-button";
+import { AttestationCheck } from "../../../components/attestation-check";
 
 const loadSubmissionDetail = cache((id: string) =>
   backendGetOrNull<SubmissionDetail>(`/v1/submissions/${id}`)
@@ -68,9 +76,13 @@ export default async function SubmissionDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const detail = await loadSubmissionDetail(id);
+  const [detail, config] = await Promise.all([
+    loadSubmissionDetail(id),
+    backendGet<GateConfig>("/v1/config"),
+  ]);
   if (!detail) notFound();
   const { submission, replays, spot_checks, challenge } = detail;
+  const asset = resolveBondAsset(config.bond_asset);
 
   const isDraft = submission.chain_submission_id === null;
 
@@ -86,8 +98,9 @@ export default async function SubmissionDetailPage({
     settle(`artifact ${submission.function_ref}`, loadArtifact(submission.function_ref)),
     settle(`artifact ${submission.claimed_output_ref}`, loadArtifact(submission.claimed_output_ref)),
   ]);
+  const networkPassphrase = config.network_passphrase || NETWORK_PASSPHRASE;
 
-  const deadline = windowDeadlineIso(submission.submitted_at, submission.challenge_window_s);
+  const deadline = recordedWindowDeadlineIso(submission.submitted_at, submission.challenge_window_s);
   const open = submission.status === "pending" || submission.status === "disputed";
   // Keep reading until the verdict is in and its settlement has been recorded.
   const live = !isDraft && (open || (submission.chain_submission_id !== null && !submission.settled_at));
@@ -126,12 +139,18 @@ export default async function SubmissionDetailPage({
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Task type" value={submission.task_type} capitalize />
-        <Stat label="Agent bond" value={`${stroopsToXlm(submission.bond_amount)} XLM`} mono />
+        <Stat
+          label="Agent bond"
+          value={formatUnits(submission.bond_amount, asset.decimals, asset.symbol)}
+          mono
+        />
         <Stat label={isDraft ? "Drafted" : "Submitted"} value={formatRelativeTime(submission.submitted_at)} />
         <Card>
           <CardBody>
             {isDraft ? (
               <StatBody label="Challenge window" value="Not started" />
+            ) : deadline === null ? (
+              <StatBody label="Challenge window" value="Being read from the contract" />
             ) : submission.status === "pending" && !challenge ? (
               <ChallengeWindowCountdown deadlineIso={deadline} />
             ) : (
@@ -143,25 +162,27 @@ export default async function SubmissionDetailPage({
 
       <dl className="grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
         <Fact label="Agent">
-          <a href={TESTNET_EXPLORER_ACCOUNT(submission.agent_id)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+          <a href={explorerUrl("account", submission.agent_id, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
             {truncateMiddle(submission.agent_id, 8, 8)}
           </a>
         </Fact>
         {submission.escrow_value && (
           <Fact label="Declared escrow value">
-            <span className="font-mono">{stroopsToXlm(submission.escrow_value)} XLM</span>
+            <span className="font-mono">
+              {formatUnits(submission.escrow_value, asset.decimals, asset.symbol)}
+            </span>
           </Fact>
         )}
         {submission.chain_tx_hash && submission.chain_submission_id && (
           <Fact label="Submit transaction">
-            <a href={TESTNET_EXPLORER_TX(submission.chain_tx_hash)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+            <a href={explorerUrl("tx", submission.chain_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
               {truncateMiddle(submission.chain_tx_hash, 8, 8)}
             </a>
           </Fact>
         )}
         {submission.finalize_tx_hash && (
           <Fact label="Finalize transaction">
-            <a href={TESTNET_EXPLORER_TX(submission.finalize_tx_hash)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+            <a href={explorerUrl("tx", submission.finalize_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
               {truncateMiddle(submission.finalize_tx_hash, 8, 8)}
             </a>
           </Fact>
@@ -239,12 +260,12 @@ export default async function SubmissionDetailPage({
                       </span>
                     )}
                     {r.slash_tx_hash && (
-                      <a href={TESTNET_EXPLORER_TX(r.slash_tx_hash)} target="_blank" rel="noreferrer" className="text-xs text-status-slashed underline-offset-2 hover:underline">
+                      <a href={explorerUrl("tx", r.slash_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className="text-xs text-status-slashed underline-offset-2 hover:underline">
                         slashed
                       </a>
                     )}
                     {r.tx_hash && (
-                      <a href={TESTNET_EXPLORER_TX(r.tx_hash)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
+                      <a href={explorerUrl("tx", r.tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
                         vote tx
                       </a>
                     )}
@@ -310,10 +331,13 @@ export default async function SubmissionDetailPage({
           {challenge ? (
             <div className="space-y-2 text-sm">
               <p>
-                <a href={TESTNET_EXPLORER_ACCOUNT(challenge.challenger_account)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+                <a href={explorerUrl("account", challenge.challenger_account, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
                   {truncateMiddle(challenge.challenger_account, 6, 6)}
                 </a>{" "}
-                bonded <span className="font-mono">{stroopsToXlm(challenge.challenger_bond)} XLM</span>{" "}
+                bonded{" "}
+                <span className="font-mono">
+                  {formatUnits(challenge.challenger_bond, asset.decimals, asset.symbol)}
+                </span>{" "}
                 against this submission {formatRelativeTime(challenge.opened_at)}.
               </p>
               <p className="text-text-secondary">
@@ -326,7 +350,7 @@ export default async function SubmissionDetailPage({
                       : "Open. It resolves when a quorum of re-executors reaches consensus, or expires one window after it was opened."}
               </p>
               {challenge.chain_tx_hash && (
-                <a href={TESTNET_EXPLORER_TX(challenge.chain_tx_hash)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
+                <a href={explorerUrl("tx", challenge.chain_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
                   View challenge transaction
                 </a>
               )}
@@ -340,6 +364,8 @@ export default async function SubmissionDetailPage({
               submissionId={submission.id}
               deadlineIso={deadline}
               minBondStroops={submission.min_challenger_bond}
+              networkPassphrase={networkPassphrase}
+              bondAsset={config.bond_asset}
             />
           ) : (
             <p className="text-sm text-text-tertiary">
@@ -363,7 +389,7 @@ export default async function SubmissionDetailPage({
             <dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2">
               {attestation.value.signer && (
                 <Fact label="Signer">
-                  <a href={TESTNET_EXPLORER_ACCOUNT(attestation.value.signer)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+                  <a href={explorerUrl("account", attestation.value.signer, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
                     {truncateMiddle(attestation.value.signer, 8, 8)}
                   </a>
                 </Fact>
@@ -375,6 +401,10 @@ export default async function SubmissionDetailPage({
             <pre className="max-h-64 overflow-auto rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed text-text-secondary">
               {JSON.stringify(attestation.value.payload, null, 2)}
             </pre>
+            <AttestationCheck
+              attestation={attestation.value}
+              chainSubmissionId={submission.chain_submission_id}
+            />
           </CardBody>
         </Card>
       )}

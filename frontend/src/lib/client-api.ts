@@ -1,9 +1,21 @@
 import { describeContractError } from "./format";
+import type { GateConfig } from "./types";
 
 /** Fired when the server no longer recognises the session, so the wallet
  * provider can show the account as disconnected instead of letting every
  * action fail with "not authenticated". */
 export const SESSION_EXPIRED_EVENT = "verity:session-expired";
+
+/** Error thrown when the backend action timed out — the transaction outcome
+ * is unknown. The form should show an explorer link so the user can check
+ * whether the transaction reached the chain before retrying. */
+export class ActionTimeoutError extends Error {
+  readonly outcomeUnknown = true;
+  constructor(message: string) {
+    super(message);
+    this.name = "ActionTimeoutError";
+  }
+}
 
 async function json<T>(res: Response): Promise<T> {
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -19,6 +31,14 @@ async function json<T>(res: Response): Promise<T> {
       }
     }
     const fallback = typeof data.error === "string" ? data.error : `Request failed: ${res.status}`;
+    // Timeout from backend-proxy (504) carries outcome_unknown=true
+    if (res.status === 504 && data.outcome_unknown === true) {
+      throw new ActionTimeoutError(
+        typeof data.error === "string"
+          ? data.error
+          : "The request took too long. The transaction may still have reached the network."
+      );
+    }
     throw new Error(fallback);
   }
   return data as T;
@@ -56,6 +76,11 @@ export async function logout() {
 export async function getSession() {
   const res = await fetch("/api/session", { cache: "no-store" });
   return json<{ account: string | null }>(res);
+}
+
+export async function getConfig() {
+  const res = await fetch("/api/config", { cache: "no-store" });
+  return json<GateConfig>(res);
 }
 
 export interface CreateSubmissionInput {
