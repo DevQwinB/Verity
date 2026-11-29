@@ -12,7 +12,7 @@ import {
 } from "../modules/reexecutors/assignment.js";
 import { escrowGateAsKeeper } from "../chain/clients.js";
 import { consensusOutcome, finalizeOnChain, minChallengerBond, readSubmission } from "../chain/actions.js";
-import { dispatchWebhook } from "../modules/webhooks/dispatcher.js";
+import { recordOpenedChallenge } from "../modules/submissions/challenge.js";
 import { recordTerminalVerdict } from "../modules/submissions/verdict.js";
 import { isTransientError } from "./transient.js";
 
@@ -363,36 +363,21 @@ export async function handleEvent(
         .where("chain_submission_id", "=", chainSubmissionId)
         .executeTakeFirst();
       if (sub) {
-        await db
-          .insertInto("challenge")
-          .values(
-            buildChallengeOpenedRow({
-              submissionId: sub.id,
-              challenger: v.challenger,
-              bond: v.bond,
-              txHash,
-              closedAt,
-            })
-          )
-          .onConflict((oc) => oc.doNothing())
-          .returningAll()
-          .executeTakeFirst()
-          .then(async (inserted) => {
-            if (!inserted) return;
-            await dispatchWebhook(sub.marketplace_id, "submission.disputed", {
-              submission_id: sub.id,
-              status: "disputed",
-              tx_hash: txHash,
-            }).catch((err) => console.error("[indexer] webhook dispatch failed:", err));
-          });
-        await db
-          .updateTable("submission")
-          .set({ status: "disputed", updated_at: new Date() })
-          .where("id", "=", sub.id)
-          .where("status", "=", "pending")
-          .execute();
+        await recordOpenedChallenge({
+          challenge: buildChallengeOpenedRow({
+            submissionId: sub.id,
+            challenger: v.challenger,
+            bond: v.bond,
+            txHash,
+            closedAt,
+          }),
+          marketplaceId: sub.marketplace_id,
+          markDisputed: true,
+        });
         // A challenge is only ever resolved by bonded re-execution consensus,
-        // so make sure a full quorum is actually working on it.
+        // so make sure a full quorum is actually working on it. Run on every
+        // delivery of the event, not only the one that inserted the row:
+        // escalation is idempotent, and a retry must redo one that failed.
         await escalateToFullReplay(sub.id);
       }
       break;

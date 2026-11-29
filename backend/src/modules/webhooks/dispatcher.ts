@@ -1,4 +1,6 @@
 import { createHmac } from "node:crypto";
+import type { Kysely, Selectable } from "kysely";
+import type { Database, WebhookDeliveryTable } from "@verity/db";
 import { db } from "../../db.js";
 import { resolvePublicTarget } from "./url-guard.js";
 import { postPinned } from "./post-pinned.js";
@@ -60,34 +62,53 @@ export interface WebhookSubscriptionRecord {
   active: boolean;
 }
 
+/** A delivery row that has been written but not sent yet. */
+export interface EnqueuedWebhook {
+  delivery: Selectable<WebhookDeliveryTable>;
+  subscription: WebhookSubscriptionRecord;
+}
+
 /**
- * Delivers a single webhook event to a subscription.
+ * Writes a `pending` delivery row for every active subscription of the
+ * marketplace that wants the event (transactional outbox). Pass the
+ * transaction that makes the status change being announced, so the two commit
+ * or roll back together, and hand the result to sendEnqueued() after commit.
+ */
+export async function enqueueWebhook(
+  trx: Kysely<Database>,
+  marketplaceId: string,
+  eventType: string,
+  payload: unknown
+): Promise<EnqueuedWebhook[]> {
+  const subs = await trx
+    .selectFrom("webhook_subscription")
+    .selectAll()
+    .where("marketplace_id", "=", marketplaceId)
+    .where("active", "=", true)
+    .execute();
+
+  const enqueued: EnqueuedWebhook[] = [];
+  for (const subscription of subs.filter((s) => s.events.includes(eventType))) {
+    const delivery = await trx
+      .insertInto("webhook_delivery")
+      .values({ subscription_id: subscription.id, event_type: eventType, payload: payload as any })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    enqueued.push({ delivery, subscription });
+  }
+  return enqueued;
+}
+
+/**
+ * Sends one enqueued delivery and records the outcome on its row.
  * Handles SSRF guard checking with the checked address pinned for the request,
  * an overall per-request timeout, and database status tracking.
  */
-export async function deliver(
-  sub: WebhookSubscriptionRecord,
-  eventType: string,
-  payload: unknown
-): Promise<void> {
-  const body = JSON.stringify({ event: eventType, data: payload });
+export async function attemptDelivery({ delivery, subscription: sub }: EnqueuedWebhook): Promise<void> {
+  const eventType = delivery.event_type;
+  const deliveryId = delivery.id;
+  const body = JSON.stringify({ event: eventType, data: delivery.payload });
   const origin = getUrlOrigin(sub.url);
-
-  let deliveryId: string | undefined;
-  try {
-    const delivery = await db
-      .insertInto("webhook_delivery")
-      .values({ subscription_id: sub.id, event_type: eventType, payload: payload as any })
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    deliveryId = delivery.id;
-  } catch (insertErr) {
-    console.error(
-      `[webhook] failed to create delivery record for subscription ${sub.id} (${eventType}) to ${origin}:`,
-      insertErr
-    );
-    return;
-  }
 
   // Signed over timestamp, delivery id and body so a captured request cannot be
   // replayed later or under another delivery id.
@@ -154,46 +175,22 @@ export async function deliver(
   }
 }
 
-export interface DispatchWebhookDeps {
-  db?: typeof db;
-  deliver?: typeof deliver;
-}
-
 /**
- * Dispatches webhook events for a marketplace without blocking caller loops.
- *
- * It awaits loading the active subscriptions for the marketplace, then kicks off
- * all matching deliveries concurrently in the background. Webhook deliveries run
- * with a short per-request timeout (5s) and release their connection bodies.
- *
- * If the process exits while deliveries are in flight, their rows stay `pending`
+ * Sends freshly committed deliveries concurrently without blocking the caller.
+ * If the process exits while they are in flight, their rows stay `pending`
  * (webhooks are delivered once with no retry).
  */
-export async function dispatchWebhook(
-  marketplaceId: string,
-  eventType: string,
-  payload: unknown,
-  deps: DispatchWebhookDeps = {}
-): Promise<void> {
-  const database = deps.db ?? db;
-  const send = deps.deliver ?? deliver;
-  const subs = await database
-    .selectFrom("webhook_subscription")
-    .selectAll()
-    .where("marketplace_id", "=", marketplaceId)
-    .where("active", "=", true)
-    .execute();
-
-  const matching = subs.filter((sub) => sub.events.includes(eventType));
-  if (matching.length === 0) {
-    return;
-  }
-
-  // Trigger deliveries concurrently without awaiting network completion
+export function sendEnqueued(
+  enqueued: EnqueuedWebhook[],
+  send: (item: EnqueuedWebhook) => Promise<void> = attemptDelivery
+): void {
   void Promise.allSettled(
-    matching.map((sub) =>
-      send(sub, eventType, payload).catch((err) => {
-        console.error(`[webhook] unhandled error delivering event ${eventType} to subscription ${sub.id}:`, err);
+    enqueued.map((item) =>
+      send(item).catch((err) => {
+        console.error(
+          `[webhook] unhandled error delivering event ${item.delivery.event_type} to subscription ${item.subscription.id}:`,
+          err
+        );
       })
     )
   );
