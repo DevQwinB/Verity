@@ -54,24 +54,27 @@ jobs:
 
       - name: Deploy ephemeral testnet deployment
         run: |
-          # Retry up to 2 times for testnet/friendbot flakiness
-          n=0
-          until [ "$n" -ge 2 ]; do
-            ./scripts/deploy_testnet.sh && break
-            n=$((n+1))
-            echo "::warning::deploy_testnet.sh failed, retrying ($n/2)..."
-            sleep 10
+          # One retry for testnet and friendbot flakiness. The step must fail
+          # when both attempts do: a retry loop alone ends on `sleep` and passes.
+          ok=0
+          for attempt in 1 2; do
+            ./scripts/deploy_testnet.sh && { ok=1; break; }
+            echo "::warning::deploy_testnet.sh failed (attempt $attempt/2)"
+            if [ "$attempt" = 1 ]; then sleep 10; fi
           done
+          [ "$ok" = 1 ] || { echo "::error::deploy_testnet.sh failed after 2 attempts"; exit 1; }
 
       - name: Bootstrap re-executors
         run: |
-          n=0
-          until [ "$n" -ge 2 ]; do
-            ./scripts/bootstrap_reexecutors.sh && break
-            n=$((n+1))
-            echo "::warning::bootstrap_reexecutors.sh failed, retrying ($n/2)..."
-            sleep 10
+          # One retry for testnet and friendbot flakiness. The step must fail
+          # when both attempts do: a retry loop alone ends on `sleep` and passes.
+          ok=0
+          for attempt in 1 2; do
+            ./scripts/bootstrap_reexecutors.sh && { ok=1; break; }
+            echo "::warning::bootstrap_reexecutors.sh failed (attempt $attempt/2)"
+            if [ "$attempt" = 1 ]; then sleep 10; fi
           done
+          [ "$ok" = 1 ] || { echo "::error::bootstrap_reexecutors.sh failed after 2 attempts"; exit 1; }
 
       - name: Start local dev stack
         run: |
@@ -89,26 +92,24 @@ jobs:
           pnpm smoke > smoke.log 2>&1 || (cat smoke.log && exit 1)
           cat smoke.log
 
+      # Reports only the file name: printing a match would put the key in the
+      # job log. Logs that hold a key are not uploaded.
       - name: Audit logs for leaked secret keys
+        id: audit
         if: always()
         run: |
-          echo "Auditing dev.log and smoke.log for Ed25519 secret seed patterns (S[A-Z2-7]{55})..."
-          FOUND=0
-          if [ -f dev.log ] && grep -E 'S[A-Z2-7]{55}' dev.log; then
-            echo "::error::Leaked secret key pattern found in dev.log!"
-            FOUND=1
-          fi
-          if [ -f smoke.log ] && grep -E 'S[A-Z2-7]{55}' smoke.log; then
-            echo "::error::Leaked secret key pattern found in smoke.log!"
-            FOUND=1
-          fi
-          if [ "$FOUND" -eq 1 ]; then
-            exit 1
-          fi
-          echo "Audit passed: No secrets detected."
+          found=0
+          for log in dev.log smoke.log; do
+            if [ -f "$log" ] && grep -qE 'S[A-Z2-7]{55}' "$log"; then
+              echo "::error::Secret key pattern found in $log"
+              found=1
+            fi
+          done
+          [ "$found" = 0 ] || exit 1
+          echo "Audit passed: no secret keys in the logs."
 
       - name: Upload execution logs
-        if: always()
+        if: always() && steps.audit.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: e2e-smoke-logs-${{ github.run_id }}
