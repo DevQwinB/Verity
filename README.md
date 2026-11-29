@@ -485,7 +485,7 @@ call it was built for.
 |---|---|---|
 | `GET /auth?account=G…` | — | SEP-10 challenge: `{ transaction, network_passphrase }` |
 | `POST /auth` | — | signed challenge in, `{ token }` out (400 `{ error }` on failure, 503 if the account cannot be read from the RPC) |
-| `GET /health`, `/health/live` | — | readiness (DB, RPC, indexer) / liveness |
+| `GET /health`, `/health/live` | — | readiness (DB, RPC, RPC network matches `NETWORK_PASSPHRASE`, indexer) / liveness |
 | `GET /v1/config` | — | the contract's live rules |
 | `POST /v1/artifacts` | Bearer | upload a content-addressed artifact |
 | `GET /v1/artifacts/:hash` | — | public by design; 400 for a malformed hash, 404 if unknown |
