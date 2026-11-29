@@ -54,9 +54,11 @@ export interface SubmissionTable {
   finalize_tx_hash: string | null;
   escrow_value: string | null;
   min_challenger_bond: string | null;
+  /** When a retrieval submission was escalated to a full replay quorum (mismatch, challenge, or agent flagged). */
+  full_replay_requested_at: Timestamp | null;
   /** Last time the relay endpoint broadcast this draft's signed transaction. */
   relay_started_at: Timestamp | null;
-  /** Ledger hash from the submit transaction, used as entropy for deterministic worker assignment. */
+  /** Hash of the submit transaction's ledger; part of the assignment seed. */
   assignment_entropy: string | null;
   created_at: GeneratedTimestamp;
   updated_at: GeneratedTimestamp;
@@ -76,6 +78,10 @@ export interface ReexecutorTable {
   joined_at: GeneratedTimestamp;
 }
 
+/** The accounts ranked for an assignment, best first. Stored as jsonb: written
+ * as JSON text, read back as an array. */
+type CandidateAccounts = ColumnType<string[] | null, string | null | undefined, string | null>;
+
 export type ReplayStatus = "assigned" | "submitted" | "confirmed_onchain" | "missed";
 
 export interface ReplayTable {
@@ -84,7 +90,7 @@ export interface ReplayTable {
   reexecutor_id: string;
   status: Generated<ReplayStatus>;
   assignment_seed: string | null;
-  candidate_accounts: string[] | null;
+  candidate_accounts: CandidateAccounts;
   replay_output_hash: string | null;
   match: boolean | null;
   latency_ms: number | null;
@@ -103,13 +109,14 @@ export interface SpotCheckTable {
   submission_id: string;
   reexecutor_id: string;
   assignment_seed: string | null;
-  candidate_accounts: string[] | null;
+  candidate_accounts: CandidateAccounts;
   sampled_at: GeneratedTimestamp;
   result: SpotCheckResult | null;
   evidence: unknown | null;
 }
 
-export type ChallengeResolution = "upheld" | "rejected";
+/** `expired`: no quorum resolved the challenge in time; both bonds went back. */
+export type ChallengeResolution = "upheld" | "rejected" | "expired";
 export type ChallengeResolutionMethod =
   | "reexecution_consensus"
   | "zk_proof"
@@ -192,6 +199,7 @@ export interface WebhookDeliveryTable {
   status: Generated<WebhookDeliveryStatus>;
   attempts: Generated<number>;
   last_attempt_at: Timestamp | null;
+  next_attempt_at: Timestamp | null;
   response_code: number | null;
   created_at: GeneratedTimestamp;
 }

@@ -1,7 +1,7 @@
 # Architecture
 
 A map of the code for contributors. The README says what Verity does and what
-it does not prove; [`prd-01-zkml-agent-truth.md`](../prd-01-zkml-agent-truth.md)
+it does not prove; [`docs/PRD.md`](PRD.md)
 is the product document. This file says where each responsibility lives and
 which rules you must not break when you touch it.
 
@@ -41,9 +41,9 @@ chain wins, and the backend should reconcile to it.
 | Crate | Role |
 |---|---|
 | `common` | Shared types (`SubmissionRecord`, `ConfigRecord`, `Verdict`, `Resolution`, `ResolutionMethod`, `TaskType`, …) and the single `Error` enum. |
-| `escrow-gate` | The core. Holds bonds and stakes, records submissions, replay votes and challenges, and computes verdicts. Entrypoints: `submit`, `register_reexecutor`, `withdraw_stake`, `attest_replay`, `release_attestation_lock`, `open_challenge`, `resolve_challenge`, `finalize`, `slash`, admin `update_config` / `set_reexecutor_approved`, and getters. |
-| `zk-verifier-registry` | Deployed **empty** as the Phase 2 anchor. `escrow-gate` rejects the ZK resolution method outright, so nothing can report a ZK-verified result. |
-| `example-marketplace-escrow` | Reference integration only. Not deployed. |
+| `escrow-gate` | The core. Holds bonds and stakes, records submissions, replay votes and challenges, and computes verdicts. Entrypoints: `submit`, `register_reexecutor`, `withdraw_stake`, `attest_replay`, `release_attestation_lock`, `open_challenge`, `resolve_challenge`, `finalize`, `slash`, admin `update_config` / `set_reexecutor_approved` / `propose_admin` / `set_treasury`, `accept_admin` for a proposed admin, and getters. Forfeited bonds and slashed stake are paid to a treasury address, which starts as the admin. |
+| `zk-verifier-registry` | Deployed **empty** as the Phase 2 anchor. `escrow-gate` rejects the ZK resolution method outright, so nothing can report a ZK-verified result. Its admin role moves with the same `propose_admin` / `accept_admin` pair. |
+| `example-marketplace-escrow` | Reference escrow integration; no real external marketplace is integrated. `scripts/deploy_testnet.sh` deploys it alongside `escrow-gate`, and `escrow-honest` / `escrow-dishonest` in `backend/src/smoke/run.ts` exercise a payout and a refund. Binds submissions via `escrow_ref` encoded as a 32-byte value with the big-endian `u64` escrow ID in the final 8 bytes (`bytes[24..32]`). |
 
 Rules that hold in the contract and must keep holding (PRD §8; the proptest
 model in `escrow-gate/src/test/proptest_model.rs` covers consensus):
@@ -146,15 +146,20 @@ The indexer (`backend/src/workers/indexer.ts`) mirrors on-chain contract events 
 
 ### Re-executor agent (`reexecutor-agent/src/`)
 
+`worker.ts` holds every voting decision and takes its dependencies as
+arguments, so it is tested with fakes; `index.ts` only reads the environment,
+logs in, builds the contract client and runs the loop.
+
 Each agent holds one staked account's secret key and loops:
 
 1. Log in over SEP-10, poll `GET /v1/reexecutors/:id/assignments`. Polling is
    what marks the worker online; only online workers are assigned.
 2. Fetch the declared artifacts by content hash.
 3. **Deterministic tasks:** `sandbox/runner.ts` runs the function in
-   `quickjs-emscripten` (WebAssembly) inside a worker thread with fixed
-   memory, stack and tick limits, no clock and no randomness. Exceeding a
-   limit is a mismatch, identically on every host.
+   fuel-instrumented `quickjs-emscripten` (WebAssembly) inside a worker thread
+   with fixed memory, stack and WebAssembly fuel limits, no clock and no
+   randomness. Exceeding a limit — in bytecode or native builtins — is a
+   mismatch, identically on every host.
 4. **Retrieval tasks:** `sandbox/retrieval.ts` re-fetches the declared URL
    with a private-address guard, retrying for a bounded time before concluding
    the target is at fault.
@@ -174,17 +179,30 @@ Docker-free dev under `.pgdata/`. Tables: `marketplace`, `submission`,
 `submission_artifact`, `reexecutor`, `replay`, `spot_check`, `challenge`,
 `zk_proof`, `attestation_export`, `slashing_event`, `webhook_subscription`,
 `webhook_delivery`, `chain_cursor`.
-`submission.assignment_entropy` stores the submit ledger's hash fetched during
-`submission_created`. The assignment seed is computed as
-`sha256(chainSubmissionId | ledgerHash)` (falling back to
-`sha256(submissionId | chainSubmissionId)` for legacy rows without entropy).
-`replay.assignment_seed` and `spot_check.assignment_seed` store the seed, and
-`candidate_accounts` stores the ranked live re-executors at assignment time,
-allowing any third party to audit and recompute assignments:
-1. Obtain the submit ledger hash from `submission.assignment_entropy` or directly from Soroban RPC for the event's ledger.
-2. Recompute seed = `sha256(chainSubmissionId | ledgerHash)`.
-3. For each candidate account in `candidate_accounts`, calculate rank = `sha256(seed | candidate_account)` and sort ascending.
-4. Verify the assigned workers correspond to the top ranked accounts.
+Assignments can be recomputed by anyone, see below.
+
+**Recomputing an assignment.** When the backend adopts a submission it stores
+the hash of the ledger the submit transaction is in as
+`submission.assignment_entropy`; nobody knows it when signing, so an agent
+cannot choose its spot-checker by trying drafts. All hashes below are SHA-256
+of the UTF-8 string, written as lowercase hex. `GET /v1/submissions/:id`
+returns every field named here.
+
+1. Take `chain_submission_id` and the submit transaction `chain_tx_hash`. Ask
+   any RPC for the transaction's ledger (`getTransaction`) and that ledger's
+   hash (`getLedgers`); it must equal `assignment_entropy`.
+2. `seed = sha256("<chain_submission_id>|<ledger hash>")`. It must equal the
+   `assignment_seed` of every `replays[]` and `spot_checks[]` row. (Submissions
+   assigned before this was introduced have no entropy and keep
+   `sha256("<submission id>|<chain_submission_id>")`.)
+3. `candidate_accounts` on a row lists the re-executors that were eligible and
+   online at that moment, ordered by `sha256("<seed>|<account>")` ascending.
+   Sort them again to check the order. The submitting agent is never in it.
+4. A row's re-executor is the first account in that order that did not already
+   hold a row of that kind for the submission when it was picked.
+
+Which accounts were online is the backend's own record and cannot be re-derived
+from the chain.
 
 ### Frontend (`frontend/`)
 
@@ -208,7 +226,7 @@ submit() + agent bond ──▶ SubmissionCreated event ──▶ indexer mirror
         │        mismatch → escalate this and the agent's other pending
         │                   submissions to a full quorum
         │
-        └─ anyone ─ open_challenge() + bond (while the window is open)
+        └─ anyone but the agent ─ open_challenge() + bond (while the window is open)
                          → resolve_challenge() by re-execution consensus
                            (the ZK method is rejected in Phase 1)
 
@@ -253,7 +271,8 @@ These are stated in the README; they shape what is safe to change.
 - One backend instance runs the indexer and keeper. Do not add a second with
   workers on.
 - Artifacts live on the backend's local disk.
-- Webhooks are delivered once with no retry.
+- Webhook delivery gives up after 8 attempts (about two hours of exponential
+  backoff); there is no delivery-history API.
 - Assignment is uniform, not stake-weighted, and only picks online workers.
 - Only `deterministic` and `retrieval` tasks are accepted. `submit()` rejects
   `unverifiable` with `InvalidTaskType`: Phase 1 has no verification path for

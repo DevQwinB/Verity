@@ -1,15 +1,12 @@
-import { Kysely, sql } from "kysely";
+import type { Kysely } from "kysely";
 
 export async function up(db: Kysely<any>): Promise<void> {
-  // submission.assignment_entropy stores the ledger hash of the submit transaction
-  // to ensure assignment seeds cannot be predicted or manipulated by agents.
+  // Hash of the ledger the submit transaction landed in: the part of the
+  // assignment seed nobody knows when signing.
   await db.schema.alterTable("submission").addColumn("assignment_entropy", "text").execute();
-
-  // spot_check.assignment_seed stores the seed used to assign the spot-checker,
-  // making spot-check assignments reproducible and auditable.
+  // replay already stores its seed; spot-checks have to be reproducible too.
   await db.schema.alterTable("spot_check").addColumn("assignment_seed", "text").execute();
-
-  // Store the ranked candidate accounts (JSON array of stellar accounts) at assignment time.
+  // The candidates in ranked order at assignment time, so the choice can be audited.
   await db.schema.alterTable("replay").addColumn("candidate_accounts", "jsonb").execute();
   await db.schema.alterTable("spot_check").addColumn("candidate_accounts", "jsonb").execute();
 }
