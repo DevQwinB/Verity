@@ -66,7 +66,7 @@ and `backend/src/chain/canonical.ts`.
 
 | Path | What |
 |---|---|
-| `contracts/` | Soroban contracts: `escrow-gate`, `zk-verifier-registry`, `example-marketplace-escrow` (reference only, not deployed), shared `common` types |
+| `contracts/` | Soroban contracts: `escrow-gate`, `zk-verifier-registry`, `example-marketplace-escrow` (reference escrow, deployed by `deploy_testnet.sh` for the smoke test; no real marketplace uses it), shared `common` types |
 | `backend/` | Fastify API, SEP-10 auth, chain indexer, keeper/scheduler |
 | `packages/sdk/` | `@verity/sdk`, the TypeScript library for integrators ([TypeScript SDK](#typescript-sdk)) |
 | `reexecutor-agent/` | Worker that replays assignments and attests on-chain with its own key |
@@ -148,6 +148,12 @@ votes wrong is slashed exactly the on-chain rate and can then withdraw. For
 every verdict it checks how the contract says it was reached and verifies the
 signed attestation. It never attests on a fleet re-executor's behalf — the
 running agents do that.
+
+`escrow-honest` and `escrow-dishonest` also drive
+[`example-marketplace-escrow`](#gating-a-marketplaces-escrow): the challenger
+account escrows 100 XLM for the agent, and `release()` must pay the agent for
+honest work and refund the poster for dishonest work. They need a deployment
+that records the escrow contract.
 
 Two slower modes wait out real challenge windows:
 
@@ -259,6 +265,7 @@ services:
 | `POLL_INTERVAL_MS` | `3000` | Milliseconds between assignment polls (minimum `250`). |
 | `HEARTBEAT_INTERVAL_MS` | `15000` | Milliseconds between background liveness heartbeats (`POST /v1/reexecutors/:id/heartbeat`, minimum `1000`); keep well under the backend's `REEXECUTOR_LIVENESS_S` (`60` s). |
 | `RETRIEVAL_RETRY_BUDGET_S` | `120` | Seconds an unreachable retrieval target is retried before checking outbound connectivity and voting mismatch (capped at half the submission's challenge window, minimum `1`). |
+| `REPLAY_CONCURRENCY` | `1` | Assignments worked on at the same time (minimum `1`). Votes are still sent one at a time. |
 | `CONNECTIVITY_CHECK_URL` | `SOROBAN_RPC_URL` | Endpoint probed before blaming a retrieval target for a transient network failure; if unreachable, the worker casts no vote. |
 
 ## Writing replayable work
@@ -356,13 +363,25 @@ Deterministic tasks run in a sandboxed JavaScript runtime:
     private, loopback, link-local, multicast, documentation and reserved ranges — plus IPv6
     forms that wrap IPv4 addresses — are rejected, and the request connects directly to the
     validated IP.
-14. **Redirects and response codes.** Redirects are not followed; HTTP 3xx status codes
+14. **Redirects, response codes, and encodings.** When the host has several addresses, all of them are
+    checked and tried in turn, IPv4 first, while the connection itself fails (refused, unreachable or
+    timed out). Once an address accepts the connection its answer is final. If the worker has no route
+    to any of the addresses (for example an IPv6-only target on an IPv4-only host), that is a fault of
+    this host: it casts no vote. Redirects are not followed; HTTP 3xx status codes
     are treated as a mismatch. Definitive 4xx statuses (for example 404 or 410) and other
     non-2xx responses are also mismatches. Statuses 401, 403, 408, 429, 451 and anything
     from 500 up, DNS failures, timeouts, and network errors are treated as transient: the worker retries for up to `min(RETRIEVAL_RETRY_BUDGET_S, challenge window / 2)`
     seconds (default `RETRIEVAL_RETRY_BUDGET_S` is 120 s), verifies its own network
     connectivity (via `CONNECTIVITY_CHECK_URL`, defaulting to `SOROBAN_RPC_URL`), and requires proof of public internet access (via `INTERNET_CHECK_URL`, defaulting to Horizon) if the connectivity probe resolves to a private address, only voting mismatch if public internet access is proven. Each HTTP request
-    times out after 10 s of silence or 30 s overall, and response bodies are capped at 1,000,000 bytes.
+    times out after 10 s of silence or 30 s overall, and response bodies are capped at 1,000,000 decompressed bytes.
+    On a 2xx response, `Content-Encoding: gzip`, `x-gzip`, `deflate` and `br` are decompressed, and
+    any other non-identity encoding, or a body that fails to decompress, is a mismatch. The status of a
+    non-2xx response decides on its own, whatever its encoding. Bodies are always decoded as UTF-8,
+    with one leading byte-order mark (BOM) removed; the `charset` parameter is ignored.
+    A failed assignment is retried with exponential backoff and jitter (twice the poll interval,
+    doubling up to 60 s), never past the time left to vote. A longer `Retry-After` on a 429 or 503
+    is honoured, but an attempt still runs when the retry budget ends, before any mismatch vote.
+    Assignments whose deadline is closest run first.
 15. **JSON pointers.** If the response body is JSON, an optional RFC 6901 pointer (e.g. `/data/0/price`)
     selects the targeted value (`~1` escapes `/`, `~0` escapes `~`). The pointer must start
     with `/`; an empty pointer `""` selects the entire document. A pointer that fails to resolve
@@ -406,8 +425,10 @@ a settlement that cannot pay it fails. See
 ### Gating a marketplace's escrow
 
 `example-marketplace-escrow` is the reference for a marketplace that holds a
-bounty and pays it only on Verity's verdict. It is not deployed. Each escrow
-names its own SEP-41 token, so a bounty can be held in USDC while EscrowGate
+bounty and pays it only on Verity's verdict. `scripts/deploy_testnet.sh`
+deploys it next to `EscrowGate` and records
+`example_marketplace_escrow_contract_id`; no real marketplace is integrated.
+Each escrow names its own SEP-41 token, so a bounty can be held in USDC while EscrowGate
 keeps taking bonds in its own asset:
 
 1. The poster calls
@@ -421,7 +442,11 @@ keeps taking bonds in its own asset:
 2. The payee reads the escrow with `get_escrow(escrow_id)` and submits to
    EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to the
    escrow id: 32 bytes, all zero except the last 8, which hold the id
-   big-endian. Its bond is posted in the gate's asset, not in USDC.
+   big-endian. Its bond is posted in the gate's asset, not in USDC. Through
+   this API, send those 32 bytes as 64 hex characters in `escrow_ref` (in the
+   dashboard, the escrow reference field): escrow `7` is 62 zeros then `07`.
+   A reference in that 32-byte hex form is committed as it is; any other string
+   is committed as its SHA-256, which `release()` will not match.
 3. Once there is a verdict, anyone calls `release(escrow_id, submission_id)`.
    It refuses a submission by another agent, for another escrow, or declaring
    another `escrow_value`. `verified` pays the `amount` of `token` to the payee;
@@ -481,7 +506,7 @@ call it was built for.
 |---|---|---|
 | `GET /auth?account=G…` | — | SEP-10 challenge: `{ transaction, network_passphrase }` |
 | `POST /auth` | — | signed challenge in, `{ token }` out (400 `{ error }` on failure, 503 if the account cannot be read from the RPC) |
-| `GET /health`, `/health/live` | — | readiness (DB, RPC, indexer) / liveness |
+| `GET /health`, `/health/live` | — | readiness (DB, RPC, RPC network matches `NETWORK_PASSPHRASE`, indexer) / liveness |
 | `GET /v1/config` | — | the contract's live rules |
 | `POST /v1/artifacts` | Bearer | upload a content-addressed artifact |
 | `GET /v1/artifacts/:hash` | — | public by design; 400 for a malformed hash, 404 if unknown |
@@ -497,7 +522,7 @@ call it was built for.
 | `POST /v1/reexecutors/:id/relay` | Bearer | relay a signed stake or withdrawal (403 unless yours) |
 | `POST /v1/reexecutors/:id/heartbeat` | Bearer | marks a worker online without fetching work (204; 403 unless yours) |
 | `POST /v1/reexecutors/sync` | Bearer | mirror existing on-chain stake |
-| `GET /v1/reexecutors[/:id]` | — | stake, standing, record |
+| `GET /v1/reexecutors[/:id]` | — | stake, standing, record; the list is paginated (`?limit=&offset=`, default 50, max 200, total in `x-total-count`) |
 | `GET /v1/reexecutors/:id/assignments` | Bearer | work queue (403 for another account's id) |
 | `GET /v1/challenges` | — | |
 | `GET /v1/taxonomy` | — | |
@@ -740,15 +765,17 @@ An application-level address check is not network isolation: operators should
 also enforce outbound egress filtering on the host for the backend and
 re-executor workers.
 
-**Delivery is best-effort: one attempt, no retry.** A delivery times out
-after 5 seconds. HTTP 2xx counts as delivered; other responses, timeouts,
-redirects, and transport failures count as failed. The backend records
-delivery attempts internally but provides no delivery-history API.
-Deliveries run in the background after the verdict is recorded and never
-block verdict handling. Failed HTTP responses and transport errors are
-recorded in `webhook_delivery` and logged by the dispatcher; a delivery still
-in flight when the process exits stays `pending`.
-No delivery to a receiver is guaranteed.
+**Delivery is best-effort, with retries.** A delivery times out after 5
+seconds and counts as delivered only on HTTP 2xx. Timeouts, transport errors,
+5xx, 408 and 429 are retried up to 8 attempts in total, waiting 1, 2, 4, 8, 16,
+32 and then 64 minutes between them (about two hours); other 4xx answers and
+redirects are final. Every attempt keeps the same `x-verity-delivery` id, is
+signed with a fresh timestamp, and re-runs the address check. Inactive
+subscriptions are not retried. Retries run on the backend's workers
+(`RUN_WORKERS`); a delivery that was still `pending` when the process exited is
+picked up once it is 5 minutes old. The backend records attempts internally but
+provides no delivery-history API. Sending happens after the verdict is recorded
+and never blocks it. No delivery to a receiver is guaranteed.
 
 
 ### Verify an attestation
@@ -779,12 +806,18 @@ The response contains `payload`, `canonical`, `signature`,
 - `signer` is the attestation signing key's Stellar G-address, also recorded as
   `payload.attestor.stellar_account`. It is the keeper unless the operator set
   `ATTESTATION_SIGNING_SECRET`, in which case it is that separate key. Pin it to
-  the key your deployment operator publishes (the `keeper_public_key` in your
-  trusted `deployments/<name>.json` when no separate key is set). If the
-  signing key rotates, **independently** verify the replacement public key with
-  your deployment operator and explicitly pin it with
-  `TRUSTED_KEEPER_PUBLIC_KEY` for new attestations. Keep the old pin for
-  historical records: the deployment JSON may retain the original key.
+  the key your deployment operator publishes: `attestation_public_key` in your
+  trusted `deployments/<name>.json` (the keeper key when no separate key is set;
+  records written before this field have only `keeper_public_key`). The running
+  deployment also publishes the key it signs with now, as
+  `attestation_signing_key` in `GET /v1/config` and
+  `VERITY_ATTESTATION_SIGNING_KEY` in `/.well-known/stellar.toml`. Fetch these
+  over HTTPS from the operator's domain to cross-check the record. If the signing
+  key rotates, **independently** verify the replacement public key with your
+  deployment operator and explicitly pin it with
+  `TRUSTED_ATTESTATION_PUBLIC_KEY` (or `TRUSTED_KEEPER_PUBLIC_KEY`) for new
+  attestations. Keep the old pin for historical records: the deployment JSON may
+  retain the original key.
   Never derive a trusted key from this unverified response.
 - `delivered_to` is `null`: the record is signed and served by the API,
   with nothing pushed to Stellar 8004 or any other registry.
@@ -803,9 +836,9 @@ uses `verifyAttestation` from the [TypeScript SDK](#typescript-sdk), so it
 builds the SDK and runs inside `packages/sdk`.
 Set `SUBMISSION_ID` to a real settled UUID. `API` defaults to the local
 backend; `DEPLOYMENT` selects the trusted deployment file (default `testnet`).
-If your keeper rotated, first verify its **new** G-address through a
+If your signing key rotated, first verify its **new** G-address through a
 separately authenticated operator/deployment channel, then run the example
-with `TRUSTED_KEEPER_PUBLIC_KEY=G...` to explicitly trust it. Do not set the
+with `TRUSTED_ATTESTATION_PUBLIC_KEY=G...` to explicitly trust it. Do not set the
 override to `att.signer` or copy the response value before verifying its
 provenance. An old attestation must still be checked against its old key.
 Select the **trusted deployment configuration for the specific submission**,
@@ -830,7 +863,11 @@ if (!response.ok) throw new Error(`Attestation HTTP ${response.status}: ${await 
 const att = await response.json();
 
 const payload = verifyAttestation(att, {
-  trustedSigner: process.env.TRUSTED_KEEPER_PUBLIC_KEY ?? deployment.keeper_public_key,
+  trustedSigner:
+    process.env.TRUSTED_ATTESTATION_PUBLIC_KEY ??
+    process.env.TRUSTED_KEEPER_PUBLIC_KEY ??
+    deployment.attestation_public_key ??
+    deployment.keeper_public_key,
   networkPassphrase: deployment.network_passphrase,
   escrowGateContractId: deployment.escrow_gate_contract_id,
   submissionId: id,
@@ -848,7 +885,7 @@ your trusted key; and `schema` is `verity.attestation.v2`, with
 `subject.submission_id`, `network_passphrase` and `escrow_gate_contract_id`
 matching the request and your deployment record.
 
-A valid signature shows that Verity's keeper key attested to these verdict
+A valid signature shows that Verity's attestation key attested to these verdict
 record bytes; it is not a cryptographic proof of correctness. Check the
 signed record's `finalize_tx_hash` and the contract for the verdict itself:
 the contract is the authority. `claim.attestations` contains only votes the
@@ -864,9 +901,14 @@ full tally.
 - **What "verified" covers.** The input and claimed-output hashes are
   committed on-chain; the function is stored by hash but not committed. A
   verdict means "consistent with the artifacts the agent declared".
-- **No escrow is gated yet.** `example-marketplace-escrow` shows the
-  integration, including a poster deadline and refund, but is not deployed;
-  `escrow_value` is declared by the agent.
+- **No real marketplace is integrated.** `example-marketplace-escrow` is a
+  reference that `deploy_testnet.sh` deploys and the `escrow-honest` and
+  `escrow-dishonest` smoke scenarios drive: XLM escrowed, then paid to the
+  agent on `verified` or returned to the poster on `slashed`, with both
+  balances checked. That shows the pattern, not real use. The committed
+  `deployments/testnet.json` predates it and records no escrow, so those two
+  scenarios need a new deployment. `escrow_value` is still declared by the
+  agent.
 - **Voter set.** Stake is free on testnet, so an open voter set could be
   captured at no cost. Deployments here run with `reexecutor_allowlist` on:
   the admin approves which staked accounts may vote.
@@ -885,7 +927,7 @@ full tally.
   schema is not published.
 - **False-accept rate** needs a manual audit sample and is reported as `null`.
 - **One backend instance** runs the indexer and keeper; artifacts are on its
-  local disk; webhooks are delivered once with no retry.
+  local disk; webhook retries stop after 8 attempts, about two hours.
 - **Containers.** CI builds the three images, and its `compose-up` job starts
   Postgres, the migration, the backend and the dashboard from
   `docker-compose.yml` with throwaway keys against the dev deployment's

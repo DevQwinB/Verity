@@ -9,10 +9,11 @@ import { openChallenge, relayChallenge, ActionTimeoutError } from "../lib/client
 import { assertWalletNetwork, signXdr, WalletError, wrongNetworkMessage } from "../lib/wallet";
 import { explorerUrl } from "../lib/config";
 import {
+  amountFieldError,
   challengeWindowState,
   formatUnits,
   mapTrustlineError,
-  parseUnits,
+  parseXlmAmount,
   resolveBondAsset,
   trustlineNote,
 } from "../lib/format";
@@ -56,6 +57,7 @@ export function OpenChallengeButton({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const windowState = challengeWindowState(deadlineIso, nowMs);
+  const bondFieldError = amountFieldError(bondInput, asset.decimals);
 
   const wrongNetworkNotice = !networkOk
     ? problem?.code === "wrong-network"
@@ -104,11 +106,12 @@ export function OpenChallengeButton({
   async function handleChallenge() {
     if (!account || !networkOk) return;
     setError(null);
-    const bond = parseUnits(bondInput, asset.decimals);
-    if (bond === null) {
-      setError(`Enter the bond as a positive ${asset.symbol} amount, for example 5 or 5.5.`);
+    const parsed = parseXlmAmount(bondInput, asset.decimals);
+    if (!parsed.ok) {
+      setError(parsed.reason);
       return;
     }
+    const bond = parsed.stroops;
     if (minBondStroops && bond < BigInt(minBondStroops)) {
       setError(
         `The bond must be at least ${formatUnits(minBondStroops, asset.decimals, asset.symbol)} for this submission.`
@@ -220,7 +223,8 @@ export function OpenChallengeButton({
             inputMode="decimal"
             value={bondInput}
             onChange={(e) => setEditedBondInput(e.target.value)}
-            aria-describedby="challenge-bond-help"
+            aria-describedby={bondFieldError ? "challenge-bond-help challenge-bond-error" : "challenge-bond-help"}
+            aria-invalid={bondFieldError ? true : undefined}
             className="w-36 rounded-lg border border-border-strong bg-surface px-3 py-2 font-mono text-sm outline-none focus:border-accent"
           />
         </div>
@@ -233,6 +237,11 @@ export function OpenChallengeButton({
           {stepLabel}
         </Button>
       </div>
+      {bondFieldError && (
+        <p id="challenge-bond-error" role="alert" className="text-xs text-status-slashed">
+          {bondFieldError}
+        </p>
+      )}
       <p id="challenge-bond-help" className="text-xs text-text-tertiary">
         {minBondStroops
           ? `Minimum ${formatUnits(minBondStroops, asset.decimals, asset.symbol)} for this submission, set by the contract.`

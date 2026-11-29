@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Deploys a fresh EscrowGate and ZKVerifierRegistry to Stellar testnet and
-# records them in deployments/<name>.json. Each contract is deployed and
-# configured in one transaction (constructor args), so there is never a
-# deployed-but-unclaimed contract somebody else could initialise.
+# Deploys a fresh EscrowGate, ExampleMarketplaceEscrow, and ZKVerifierRegistry
+# to Stellar testnet and records them in deployments/<name>.json. Each contract
+# is deployed and configured in one transaction (constructor args), so there is
+# never a deployed-but-unclaimed contract somebody else could initialise.
 #
 # This always creates NEW contracts — EscrowGate has no upgrade entrypoint —
 # so it refuses to replace an existing deployment record unless --force is
@@ -20,6 +20,10 @@
 #   --mainnet-i-have-read-docs-MAINNET
 #                       required alongside VERITY_NETWORK=mainnet
 #   VERITY_GATE_CONFIG  full EscrowGate ConfigRecord JSON, to override defaults
+#   VERITY_ATTESTATION_PUBLIC_KEY
+#                       G-address of the backend's ATTESTATION_SIGNING_SECRET,
+#                       recorded as attestation_public_key. Leave unset when the
+#                       backend has no separate key: the keeper signs then
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -65,6 +69,21 @@ case "$NETWORK" in
     exit 2
     ;;
 esac
+
+# Checked before anything is deployed. Attestation verifiers pin the recorded
+# key, so a wrong one is worse than none. The value is never echoed: someone may
+# paste the secret key here by mistake.
+ATTESTATION_PUBLIC_KEY="${VERITY_ATTESTATION_PUBLIC_KEY:-}"
+if [ -n "$ATTESTATION_PUBLIC_KEY" ]; then
+  if ! [[ "$ATTESTATION_PUBLIC_KEY" =~ ^G[A-Z2-7]{55}$ ]]; then
+    echo "FATAL: VERITY_ATTESTATION_PUBLIC_KEY must be a Stellar public key (G...)." >&2
+    exit 2
+  fi
+elif [ -n "${ATTESTATION_SIGNING_SECRET:-}" ]; then
+  echo "FATAL: ATTESTATION_SIGNING_SECRET is set, so the keeper will not sign attestations." >&2
+  echo "       Set VERITY_ATTESTATION_PUBLIC_KEY to that key's G-address so it is recorded." >&2
+  exit 2
+fi
 
 if [ -f "$DEPLOY_JSON" ] && [ "$FORCE" != 1 ]; then
   echo "FATAL: $DEPLOY_JSON already exists." >&2
@@ -176,6 +195,7 @@ stellar contract build
 
 WASM_DIR="$CONTRACTS_DIR/target/wasm32v1-none/release"
 GATE_WASM="$WASM_DIR/escrow_gate.wasm"
+ESCROW_WASM="$WASM_DIR/example_marketplace_escrow.wasm"
 REGISTRY_WASM="$WASM_DIR/zk_verifier_registry.wasm"
 
 RECOVERY_FILE="$(mktemp "${TMPDIR:-/tmp}/verity-$DEPLOYMENT-deploy.XXXXXX")"
@@ -205,6 +225,16 @@ GATE_ID=$(stellar contract deploy \
   --config "$GATE_CONFIG")
 echo "EscrowGate contract id: $GATE_ID"
 echo "escrow_gate_contract_id=$GATE_ID" >> "$RECOVERY_FILE"
+
+echo "==> Deploying ExampleMarketplaceEscrow"
+ESCROW_ID=$(stellar contract deploy \
+  --wasm "$ESCROW_WASM" \
+  --source "$DEPLOYER" \
+  --network "$NETWORK" \
+  -- \
+  --gate "$GATE_ID")
+echo "ExampleMarketplaceEscrow contract id: $ESCROW_ID"
+echo "example_marketplace_escrow_contract_id=$ESCROW_ID" >> "$RECOVERY_FILE"
 
 # EscrowGate does not consult the registry in Phase 1 (resolve_challenge
 # rejects ZkProof); it is deployed as the anchor Phase 2 verifiers register in.
@@ -243,6 +273,7 @@ if [ "$DEPLOYMENT" = testnet ]; then
 fi
 
 KEEPER_ADDR=$(stellar keys address "$KEEPER")
+ATTESTATION_ADDR="${ATTESTATION_PUBLIC_KEY:-$KEEPER_ADDR}"
 
 cat > "$DEPLOY_JSON.tmp" <<EOF
 {
@@ -252,12 +283,14 @@ cat > "$DEPLOY_JSON.tmp" <<EOF
   "network_passphrase": "$NETWORK_PASSPHRASE",
   "rpc_url": "$SOROBAN_RPC_URL",
   "escrow_gate_contract_id": "$GATE_ID",
+  "example_marketplace_escrow_contract_id": "$ESCROW_ID",
   "zk_verifier_registry_contract_id": "$REGISTRY_ID",
   "bond_asset": "$BOND_ASSET",
   "bond_asset_sac_address": "$BOND_ASSET_SAC",
   "native_xlm_sac_address": "$NATIVE_SAC",
   "deployer_public_key": "$DEPLOYER_ADDR",
   "keeper_public_key": "$KEEPER_ADDR",
+  "attestation_public_key": "$ATTESTATION_ADDR",
 ${CHALLENGER_JSON}  "bootstrap_reexecutors": $BOOTSTRAP_JSON,
   "deployed_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
