@@ -247,9 +247,27 @@ async function readEscrow(
   contractId: string,
   caller: string,
   escrowId: bigint
-): Promise<{ payee: string; poster: string; amount: bigint; released: boolean } | null> {
+): Promise<{
+  payee: string;
+  poster: string;
+  token: string;
+  amount: bigint;
+  escrow_value: bigint;
+  deadline: bigint;
+  released: boolean;
+} | null> {
   const val = await simulateRead(contractId, caller, "get_escrow", [nativeToScVal(escrowId, { type: "u64" })]);
-  return (val as { payee: string; poster: string; amount: bigint; released: boolean } | undefined) ?? null;
+  return (
+    (val as {
+      payee: string;
+      poster: string;
+      token: string;
+      amount: bigint;
+      escrow_value: bigint;
+      deadline: bigint;
+      released: boolean;
+    } | undefined) ?? null
+  );
 }
 
 async function invokeContract(
@@ -474,6 +492,7 @@ const quorumScenarios: Record<string, Scenario> = {
       throw new Error("example_marketplace_escrow_contract_id and native_xlm_sac_address are required in deployment JSON");
     }
     const amount = 100n * XLM;
+    const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
     const posterAddr = challenger.keypair.publicKey();
     const agentAddr = agent.keypair.publicKey();
     const agentBefore = await readTokenBalance(nativeSacId, agentAddr);
@@ -481,7 +500,10 @@ const quorumScenarios: Record<string, Scenario> = {
     const created = await invokeContract(escrowContractId, challenger.keypair, "create_escrow", [
       Address.fromString(posterAddr).toScVal(),
       Address.fromString(agentAddr).toScVal(),
+      Address.fromString(nativeSacId).toScVal(),
       nativeToScVal(amount, { type: "i128" }),
+      nativeToScVal(amount, { type: "i128" }),
+      nativeToScVal(deadline, { type: "u64" }),
     ]);
     const escrowId = BigInt(created.value as bigint | number | string);
     console.log(`  create_escrow(#${escrowId}, 100 XLM) tx ${created.hash}`);
@@ -521,6 +543,7 @@ const quorumScenarios: Record<string, Scenario> = {
       throw new Error("example_marketplace_escrow_contract_id and native_xlm_sac_address are required in deployment JSON");
     }
     const amount = 100n * XLM;
+    const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
     const posterAddr = challenger.keypair.publicKey();
     const agentAddr = agent.keypair.publicKey();
     const posterBefore = await readTokenBalance(nativeSacId, posterAddr);
@@ -529,7 +552,10 @@ const quorumScenarios: Record<string, Scenario> = {
     const created = await invokeContract(escrowContractId, challenger.keypair, "create_escrow", [
       Address.fromString(posterAddr).toScVal(),
       Address.fromString(agentAddr).toScVal(),
+      Address.fromString(nativeSacId).toScVal(),
       nativeToScVal(amount, { type: "i128" }),
+      nativeToScVal(amount, { type: "i128" }),
+      nativeToScVal(deadline, { type: "u64" }),
     ]);
     const escrowId = BigInt(created.value as bigint | number | string);
     console.log(`  create_escrow(#${escrowId}, 100 XLM) tx ${created.hash}`);
@@ -623,8 +649,8 @@ const underQuorumScenarios: Record<string, Scenario> = {
     return async () => {
       const d = await expectVerdict(id, "expired_unverified", "window_elapsed", cfg.window_tier_small_s + 360);
       expectNobodySlashed(d);
-      if (!d.challenge.resolved_at || d.challenge.resolution) {
-        throw new Error("expected the challenge to be closed with no resolution");
+      if (!d.challenge.resolved_at || d.challenge.resolution !== "expired") {
+        throw new Error(`expected the challenge to be closed as expired, got resolution=${d.challenge.resolution}`);
       }
     };
   },

@@ -42,6 +42,44 @@ rather than the 10-minute dev windows.
 
 Commit `deployments/public.json`. It holds contract IDs and public keys only.
 
+### Bonding in another asset
+
+EscrowGate takes every bond and stake in one token, fixed when it is deployed.
+That is native XLM unless you name another asset, as `CODE:ISSUER`, when you
+create the deployment:
+
+```bash
+VERITY_BOND_ASSET=USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5 \
+  VERITY_DEPLOYMENT=public scripts/deploy_testnet.sh --public
+```
+
+The script resolves the asset's Stellar Asset Contract and records it in the
+deployment file as `bond_asset_sac_address`, next to `bond_asset`.
+`native_xlm_sac_address` is still written, and is the same address on a
+native deployment. Anyone can read the token back from the contract with
+`get_bond_asset`.
+
+Before you choose an asset other than XLM:
+
+- **Its asset contract must exist on the network.** For an asset of your own,
+  deploy it once with `stellar contract asset deploy`. The deploy script only
+  computes the address.
+- **Every account that moves the token needs a trustline to it, and a
+  balance.** That is each re-executor (to stake), each agent (to post a bond)
+  and each challenger, and the treasury account, which receives forfeited bonds
+  (the admin, unless `set_treasury` has changed it).
+  A transfer to or from an account without the trustline fails, and the
+  contract call fails with it. `scripts/bootstrap_reexecutors.sh` stakes from
+  the fleet's accounts and does not create trustlines or fund them in another
+  asset: do that first.
+- **The amounts in the gate's configuration are in the asset's smallest
+  unit.** `min_stake_floor` and `window_tier_small_ceiling` default to values
+  chosen for XLM (500 and 100,000 XLM, in stroops). Pass your own with
+  `VERITY_GATE_CONFIG` if those are not what you mean in the other asset.
+- The dashboard still labels amounts as XLM.
+
+The asset cannot be changed after deployment.
+
 ## 2. Configure
 
 On the host, in a checkout of this repository:
@@ -54,7 +92,7 @@ Fill it in from `deployments/public.json` and your keystore:
 
 | Variable | Value |
 |---|---|
-| `ESCROW_GATE_CONTRACT_ID`, `ZK_VERIFIER_REGISTRY_CONTRACT_ID`, `BOND_ASSET_CONTRACT_ID` | `escrow_gate_contract_id`, `zk_verifier_registry_contract_id`, `native_xlm_sac_address` |
+| `ESCROW_GATE_CONTRACT_ID`, `ZK_VERIFIER_REGISTRY_CONTRACT_ID`, `BOND_ASSET_CONTRACT_ID` | `escrow_gate_contract_id`, `zk_verifier_registry_contract_id`, `bond_asset_sac_address` (`native_xlm_sac_address` in a record written before that field existed). The backend reads the gate's own bond asset when it starts and refuses to start if `BOND_ASSET_CONTRACT_ID` is a different one. |
 | `WEB_AUTH_DOMAIN`, `HOME_DOMAIN` | The public host of the **API**, e.g. `api.verity.example` |
 | `POSTGRES_PASSWORD` | `openssl rand -hex 24` |
 | `JWT_SECRET` | `openssl rand -hex 32` |
@@ -240,13 +278,54 @@ which requires constructing the raw XDR representation of `DataKey` (e.g. `DataK
 Because constructing raw XDR storage keys by hand is impractical, ensure entries in
 active dispute are touched before their 29-day lifetime expires.
 
-**Loss of admin key.** `verity-public-deployer` is the only identity authorized to
-call `update_config` and `set_reexecutor_approved` on `EscrowGate`. `EscrowGate` has
-no admin-transfer or contract upgrade entrypoints. If the admin secret key is lost:
+**Loss of admin key.** Until the role is handed on, `verity-public-deployer` is the
+only identity authorized to call `update_config`, `set_reexecutor_approved`,
+`propose_admin` and `set_treasury` on `EscrowGate`. Only the current admin can hand
+the role on, and `EscrowGate` has no contract upgrade entrypoint, so a key that is
+already lost cannot be replaced. If the admin secret key is lost:
 - Existing submissions, challenges, and voting continue functioning according to the live configuration.
 - No new re-executors can be approved, and existing approvals cannot be revoked.
 - Configuration parameters (challenge windows, fee rates, bonds) cannot be modified.
-- Forfeited agent bonds without challengers that are paid to the admin address in `settle` will accumulate permanently in that account and cannot be recovered.
+- The treasury can no longer be changed. Forfeited bonds and slashed stake keep going to it. If it is still the admin account, they accumulate there and cannot be recovered.
+
+**Rotating the admin key and moving the treasury.** Do both while you still hold
+the key. The role moves in two steps, and the new admin signs the second one,
+which shows its key works before the old one gives the role up:
+
+```sh
+# 1. The current admin names the new one. Nothing changes yet.
+stellar contract invoke \
+  --id "$ESCROW_GATE_CONTRACT_ID" --source verity-public-deployer --network testnet \
+  -- propose_admin --admin "$(stellar keys address verity-public-deployer)" --new_admin G...NEW
+
+# 2. The new admin accepts, signing with its own key.
+stellar contract invoke \
+  --id "$ESCROW_GATE_CONTRACT_ID" --source <new-admin-identity> --network testnet \
+  -- accept_admin --new_admin G...NEW
+```
+
+A second `propose_admin` replaces the first, so a mistyped address is corrected by
+proposing again, and an address nobody holds simply never accepts. `get_admin` and
+`get_pending_admin` show where things stand. `ZkVerifierRegistry` has the same two
+calls and is rotated separately.
+
+Accepting does not move the treasury. Forfeits keep going to the old address until
+the admin names another:
+
+```sh
+stellar contract invoke \
+  --id "$ESCROW_GATE_CONTRACT_ID" --source <admin-identity> --network testnet \
+  -- set_treasury --admin G...ADMIN --treasury G...TREASURY
+```
+
+The treasury has to be able to receive the bond asset: an account that exists, with
+a trustline if the asset is not XLM. `set_treasury` does not check this, and a
+settlement that owes the treasury fails until the treasury can be paid.
+
+After a rotation `scripts/approve_reexecutor.sh` stops working as it is: it signs
+with the deployer identity and checks it against `deployer_public_key` in the
+deployment record. Call `set_reexecutor_approved` with the new admin as above until
+the scripts are told about the new identity.
 
 **Testnet resets.** Stellar testnet is wiped periodically. After a reset the
 contracts are gone: repeat step 1 with `--force --replace-public` (the public-deployment guard requires `--replace-public` because replacing it abandons the old contracts), update `.env`, and start
@@ -268,7 +347,7 @@ integers except `REPLAY_OVERASSIGN` and `DB_STATEMENT_TIMEOUT_MS`, which also ac
 | `REEXECUTOR_LIVENESS_S` | `60` | Seconds since a worker's last assignment poll or heartbeat during which it counts as online. Only online, active re-executors (and approved ones when the allowlist is enabled) receive assignments. Keep this well above the agent's `POLL_INTERVAL_MS` (default `3000` ms) and `HEARTBEAT_INTERVAL_MS` (default `15000` ms). |
 | `REPLAY_OVERASSIGN` | `1` | Extra re-executors beyond the contract quorum for deterministic tasks or tasks escalated to full quorum; `0` disables spares. |
 | `REPLAY_REASSIGN_AFTER_S` | `120` | After this many seconds unanswered, an assignment stops counting toward quorum and another live worker is asked. The original row stays and a late vote still counts. At settlement, an unanswered assignment that had at least this long before finalisation is marked missed; younger ones are dropped without a mark. |
-| `DRAFT_TTL_S` | `3600` | Scheduler deletes drafts with no on-chain submission after this many seconds since `updated_at`; rebuilding a draft transaction restarts its age. Must outlast the built transaction's validity. |
+| `DRAFT_TTL_S` | `3600` | Scheduler deletes drafts with no on-chain submission after this many seconds since `updated_at`; rebuilding a draft transaction restarts its age. Minimum `390`: the built transaction's validity (330 s) plus 60 s for the relay to land it. The backend refuses to start with a lower value. |
 | `ARTIFACT_MAX_BYTES` | `262144` | Maximum decoded artifact size accepted by `POST /v1/artifacts`; larger artifacts return HTTP 413. |
 | `ARTIFACT_MAX_TOTAL_BYTES` | `10737418240` (10 GiB) | Cap on everything in `ARTIFACT_STORAGE_DIR`. An upload of new content that would pass it returns HTTP 507; content already stored is never refused. Size the volume above this. Artifacts are never deleted, so raise it, or prune unreferenced files, as the store fills. |
 | `ARTIFACT_UPLOADS_PER_MINUTE` | `30` | Uploads per minute per account **and** per client address on `POST /v1/artifacts`, on top of the general limits. Rotating tokens does not raise it. |

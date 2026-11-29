@@ -45,7 +45,7 @@ Every verdict records how it was reached, and the dashboard shows it:
 
 Anyone can open a bonded challenge inside the window. If the challenge is
 upheld, the challenger gets their bond back plus 20% of the agent's, and the
-rest of the agent's bond goes to the admin/treasury account. If it is rejected,
+rest of the agent's bond goes to the treasury. If it is rejected,
 the challenger's bond goes to the agent. The agent cannot challenge its own
 submission: the contract refuses the address that submitted. It cannot tell
 when a different address belongs to the same agent, so that is not prevented
@@ -74,6 +74,7 @@ and `backend/src/chain/canonical.ts`.
 | `deployments/<name>.json` | Deployed contract IDs and public keys, one file per deployment |
 | `scripts/` | Deploy, bootstrap, approve, bindings, dev runner, smoke test |
 | `docs/DEPLOY.md` | Running a public deployment from the container images |
+| `docs/MAINNET.md` | Mainnet readiness checklist and current blockers |
 
 ## Run it
 
@@ -174,13 +175,88 @@ and use "Fund my testnet account" on the home page. Then:
   to watch the bond get slashed.
 - **Re-executors → Register** to stake (the on-chain floor is 500 XLM). The
   account then shows as pending until the deployment admin approves it:
-  `scripts/approve_reexecutor.sh G...`. Run your own worker with
+  `scripts/approve_reexecutor.sh G...`. Run your own worker from the published
+  container image (see [Run a re-executor](#run-a-re-executor)) or from a
+  checkout with
   `REEXECUTOR_SECRET_KEY=S... ESCROW_GATE_CONTRACT_ID=C... pnpm --filter @verity/reexecutor-agent start`
   (see `reexecutor-agent/.env.example`); work is only assigned to accounts
-  whose worker is polling.
+  whose worker is polling. At startup the worker checks its
+  `ESCROW_GATE_CONTRACT_ID` and `NETWORK_PASSPHRASE` against the backend's
+  `GET /v1/config` and exits if either differs.
 - Open a pending submission to challenge it while its window is open.
 - A re-executor can withdraw stake from its own page, but not while any of its
   votes sits on a submission that has not settled.
+
+## Run a re-executor
+
+Third-party operators can run a standalone re-executor worker from the
+published multi-arch image (`linux/amd64`, `linux/arm64`) without cloning the
+repository.
+
+### Prerequisites
+
+1. **Funded Stellar testnet account.** Generate or pick a keypair whose secret
+   key (`S...`) the worker will sign SEP-10 challenges and `attest_replay`
+   transactions with.
+2. **On-chain stake.** Register and stake at or above the contract floor (500
+   XLM by default) in the dashboard under **Re-executors → Register**.
+3. **Admin approval.** On deployments with `reexecutor_allowlist` enabled (the
+   default on testnet), the deployment admin must approve your public key
+   (`scripts/approve_reexecutor.sh G...`). Until the account is both active
+   (staked) and approved, the worker starts, syncs its on-chain state, logs a
+   warning, and receives no assignments.
+4. **Deployment endpoints.** Know the backend API URL (`BACKEND_URL`) and the
+   deployment's `EscrowGate` contract ID (`ESCROW_GATE_CONTRACT_ID`, also
+   published by `GET /v1/config` on the backend).
+
+### One-command run
+
+Write the secret key to a file readable by the container user (`node`, UID
+1000) and mount it read-only via `REEXECUTOR_SECRET_KEY_FILE` so the secret
+does not appear in `docker inspect`, process arguments, or Compose files:
+
+```bash
+umask 077 && printf '%s\n' 'S...' > rex.secret
+
+docker run -d --name verity-rex --restart unless-stopped \
+  -e BACKEND_URL=https://<verity-backend> -e ESCROW_GATE_CONTRACT_ID=C... \
+  -e REEXECUTOR_SECRET_KEY_FILE=/run/secrets/rex -v $PWD/rex.secret:/run/secrets/rex:ro \
+  ghcr.io/devqwinb/verity-reexecutor:<version>
+```
+
+Check `docker logs -f verity-rex` to confirm the worker logs its public key,
+replay engine (`quickjs-emscripten@0.32.0 (wasm sandbox, worker-isolated)`),
+and synced `stake`/`active`/`approved` status.
+
+### Docker Compose snippet
+
+```yaml
+services:
+  verity-rex:
+    image: ghcr.io/devqwinb/verity-reexecutor:<version>
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: https://<verity-backend>
+      ESCROW_GATE_CONTRACT_ID: C...
+      REEXECUTOR_SECRET_KEY_FILE: /run/secrets/rex
+    volumes:
+      - ./rex.secret:/run/secrets/rex:ro
+```
+
+### Environment variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `ESCROW_GATE_CONTRACT_ID` | *(required)* | `EscrowGate` contract address (`C...`) for the deployment. |
+| `REEXECUTOR_SECRET_KEY_FILE` | *(one of `*_FILE` or `*_KEY` required)* | Path to a file containing the re-executor's Stellar secret key (`S...`); leading and trailing whitespace is trimmed. Setting both `REEXECUTOR_SECRET_KEY_FILE` and `REEXECUTOR_SECRET_KEY` fails at startup. |
+| `REEXECUTOR_SECRET_KEY` | *(one of `*_FILE` or `*_KEY` required)* | Re-executor Stellar secret key (`S...`) passed directly in the environment. Prefer `REEXECUTOR_SECRET_KEY_FILE` in containers. |
+| `BACKEND_URL` | `http://localhost:3001` | Base URL of the Verity backend API. |
+| `SOROBAN_RPC_URL` | `https://soroban-testnet.stellar.org` | Soroban RPC URL used to read submissions and send `attest_replay` transactions. |
+| `NETWORK_PASSPHRASE` | `Test SDF Network ; September 2015` | Stellar network passphrase used to verify SEP-10 challenges and sign transactions. |
+| `POLL_INTERVAL_MS` | `3000` | Milliseconds between assignment polls (minimum `250`). |
+| `HEARTBEAT_INTERVAL_MS` | `15000` | Milliseconds between background liveness heartbeats (`POST /v1/reexecutors/:id/heartbeat`, minimum `1000`); keep well under the backend's `REEXECUTOR_LIVENESS_S` (`60` s). |
+| `RETRIEVAL_RETRY_BUDGET_S` | `120` | Seconds an unreachable retrieval target is retried before checking outbound connectivity and voting mismatch (capped at half the submission's challenge window, minimum `1`). |
+| `CONNECTIVITY_CHECK_URL` | `SOROBAN_RPC_URL` | Endpoint probed before blaming a retrieval target for a transient network failure; if unreachable, the worker casts no vote. |
 
 ## Writing replayable work
 
@@ -308,9 +384,63 @@ configured by its constructor in the same transaction that deploys it. If the
 interface changes, regenerate the TypeScript bindings under
 `backend/src/chain/generated/` with `scripts/generate_bindings.sh`.
 
-The admin (the deploying account) can change the configuration future
-submissions use, and decides which staked accounts may vote while
-`reexecutor_allowlist` is on. It cannot set, change or override a verdict.
+The admin (the deploying account, until it hands the role on) can change the
+configuration future submissions use, and decides which staked accounts may
+vote while `reexecutor_allowlist` is on. It cannot set, change or override a
+verdict.
+
+The admin role moves in two steps. The admin calls `propose_admin` with the new
+address, and that address calls `accept_admin`. Nothing changes until it
+accepts, so a mistyped address cannot take the role. ZkVerifierRegistry has the
+same two calls.
+
+Forfeited agent bonds and slashed stake are paid to the treasury. It starts as
+the admin, the admin changes it with `set_treasury`, and it does not move when
+the admin role does. It has to be an account that can receive the bond asset:
+a settlement that cannot pay it fails. See
+[docs/DEPLOY.md](docs/DEPLOY.md) for the commands.
+
+### Gating a marketplace's escrow
+
+`example-marketplace-escrow` is the reference for a marketplace that holds a
+bounty and pays it only on Verity's verdict. It is deployed alongside
+`EscrowGate` on testnet for end-to-end smoke verification (no real external
+marketplace is integrated yet). Each escrow
+names its own SEP-41 token, so a bounty can be held in USDC while EscrowGate
+keeps taking bonds in its own asset:
+
+1. The poster calls
+   `create_escrow(poster, payee, token, amount, escrow_value, deadline)`.
+   `token` and `amount` are the payment: for 250 USDC, the USDC asset contract
+   and `2_500_000_000` (a classic asset has seven decimals). `escrow_value` is
+   not a payment. It is the value the payee must declare to EscrowGate for this
+   job, in the gate's bond asset, and the gate sizes the agent's bond, a
+   challenger's bond and the challenge window from it. Nothing converts one
+   into the other. The poster chooses both, so no price oracle is involved.
+2. The payee reads the escrow with `get_escrow(escrow_id)` and submits to
+   EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to the
+   escrow id: 32 bytes, all zero except the last 8, which hold the id
+   big-endian. Its bond is posted in the gate's asset, not in USDC.
+3. Once there is a verdict, anyone calls `release(escrow_id, submission_id)`.
+   It refuses a submission by another agent, for another escrow, or declaring
+   another `escrow_value`. `verified` pays the `amount` of `token` to the payee;
+   `slashed` and `expired_unverified` return it to the poster.
+
+`deadline` is a ledger timestamp and must be in the future. `release()` keeps
+working after it. If the payee never delivers, the poster can call
+`refund_expired(escrow_id)` once the deadline plus a two-challenge-window grace
+period has passed: the grace period keeps work already under verification at
+the deadline from being cut off. A refund is final, and a later `release()` is
+a no-op.
+
+**Trustlines.** A classic asset's contract cannot pay an account that has no
+trustline to the asset. If the payee has no USDC trustline, `release` fails as a
+whole: nothing is paid, the escrow stays unreleased, and the same call works once
+the trustline exists. The same holds for the poster on a refund.
+
+The example accepts any token contract. A marketplace that promises payment in a
+particular asset should check `token` against the assets it supports, and a payee
+should check it before taking the work.
 
 ## API
 
@@ -715,21 +845,23 @@ full tally.
 
 ## Known limits
 
-- **Testnet only. Contracts are unaudited.**
+- **Testnet only. Contracts are unaudited.** See [`docs/MAINNET.md`](docs/MAINNET.md)
+  for the mainnet readiness checklist and every current blocker.
 - **What "verified" covers.** The input and claimed-output hashes are
   committed on-chain; the function is stored by hash but not committed. A
   verdict means "consistent with the artifacts the agent declared".
 - **Reference escrow deployed, no external marketplace integrated yet.**
   `example-marketplace-escrow` is deployed alongside `EscrowGate` and proven
   end-to-end on testnet by the `escrow-honest` and `escrow-dishonest` smoke
-  scenarios (real XLM payouts on `Verified` and refunds on `Slashed`), but no
-  real external marketplace is integrated yet; `escrow_value` on standalone
-  submissions is declared by the agent. To bind a submission to an
-  `example-marketplace-escrow` escrow ID `N`, pass `escrow_ref` as the 64-char
-  hex encoding of the 32-byte reference with `N` as a big-endian `u64` in the
-  final 8 bytes (`bytes[24..32]`, `bytes[0..24]` zeroed); the backend passes raw
-  32-byte hex `escrow_ref` values through verbatim while hashing arbitrary
-  strings (such as dashboard escrow references) with SHA-256.
+  scenarios (real XLM payouts on `Verified` and refunds on `Slashed`, in
+  addition to poster deadlines and `refund_expired`), but no real external
+  marketplace is integrated yet; `escrow_value` on standalone submissions is
+  declared by the agent. To bind a submission to an `example-marketplace-escrow`
+  escrow ID `N`, pass `escrow_ref` as the 64-char hex encoding of the 32-byte
+  reference with `N` as a big-endian `u64` in the final 8 bytes
+  (`bytes[24..32]`, `bytes[0..24]` zeroed); the backend passes raw 32-byte hex
+  `escrow_ref` values through verbatim while hashing arbitrary strings (such as
+  dashboard escrow references) with SHA-256.
 - **Voter set.** Stake is free on testnet, so an open voter set could be
   captured at no cost. Deployments here run with `reexecutor_allowlist` on:
   the admin approves which staked accounts may vote.
