@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 import { ReplayInfrastructureError } from "./sandbox/runner.js";
-import { RetrievalTransientError } from "./sandbox/retrieval.js";
+import { RetrievalHostError, RetrievalTransientError } from "./sandbox/retrieval.js";
 import { NO_OUTPUT_HASH } from "./vote.js";
 import { createWorker, type Assignment, type SubmissionLike, type WorkerOptions } from "./worker.js";
 
@@ -183,6 +183,23 @@ describe("worker assignment and vote logic", () => {
     await worker.pollOnce();
     assert.equal(state.votes.length, 0);
     assert.match(state.errors.join("\n"), /no outbound connectivity; not voting/);
+  });
+
+  it("never votes on a RetrievalHostError, however long it lasts and with connectivity", async () => {
+    const { worker, state } = harness({
+      input: SPEC,
+      record: retrieval(),
+      options: {
+        runRetrieval: async () => {
+          throw new RetrievalHostError("this host has no route to the target");
+        },
+      },
+    });
+    await worker.pollOnce();
+    state.nowMs += 10_000_000;
+    await worker.pollOnce();
+    assert.equal(state.votes.length, 0);
+    assert.match(state.errors.join("\n"), /no route to the target/);
   });
 
   it("caps the retry budget at half the challenge window", async () => {

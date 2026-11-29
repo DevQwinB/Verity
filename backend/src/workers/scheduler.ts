@@ -18,7 +18,8 @@ import { challengeResolutionMethod, fromChainResolution, fromChainResolutionMeth
 import { recordTerminalVerdict } from "../modules/submissions/verdict.js";
 import { exportAttestation } from "../modules/attestations/export.js";
 import { escalateToFullReplay, topUpAssignments } from "../modules/reexecutors/assignment.js";
-import { dispatchWebhook } from "../modules/webhooks/dispatcher.js";
+import { recordOpenedChallenge } from "../modules/submissions/challenge.js";
+import { retryWebhooksOnce } from "../modules/webhooks/dispatcher.js";
 import type { ChainTxStatus } from "../modules/submissions/supersede.js";
 import { adoptSubmission, maybeEarlyFinalize } from "./indexer.js";
 import { decideDraftPurge } from "./draft-purge.js";
@@ -692,30 +693,16 @@ export async function reconcileOnce(): Promise<number> {
       });
 
       if (decision.action === "insert") {
-        const inserted = await db
-          .insertInto("challenge")
-          .values(decision.values)
-          .onConflict((oc) => oc.doNothing())
-          .returningAll()
-          .executeTakeFirst();
+        // decision.dispatchWebhook is always set for an insert; the delivery
+        // rows commit with the challenge row.
+        const inserted = await recordOpenedChallenge({
+          challenge: decision.values,
+          marketplaceId: row.marketplace_id,
+          markDisputed: decision.markDisputed,
+        });
 
         if (inserted) {
-          if (decision.markDisputed) {
-            await db
-              .updateTable("submission")
-              .set({ status: "disputed", updated_at: new Date() })
-              .where("id", "=", row.id)
-              .where("status", "=", "pending")
-              .execute();
-          }
           await escalateToFullReplay(row.id);
-          if (decision.dispatchWebhook) {
-            await dispatchWebhook(row.marketplace_id, "submission.disputed", {
-              submission_id: row.id,
-              status: "disputed",
-              tx_hash: null,
-            }).catch((err) => console.error("[scheduler] webhook dispatch failed:", err));
-          }
           changed++;
         }
       } else if (decision.action === "update") {
@@ -737,6 +724,7 @@ export async function reconcileOnce(): Promise<number> {
 export function startScheduler(intervalMs = 10000): { stop: () => void } {
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
+  let retryTimer: NodeJS.Timeout | undefined;
   const step = async (name: string, fn: () => Promise<number>) => {
     try {
       await fn();
@@ -756,6 +744,20 @@ export function startScheduler(intervalMs = 10000): { stop: () => void } {
     await step("purge-drafts", purgeDraftsOnce);
     if (!stopped) timer = setTimeout(tick, intervalMs);
   };
+  // Webhook retries wait on other people's servers, so they run on their own
+  // loop: a slow receiver must not hold up finalization or settlement.
+  const retryTick = async () => {
+    if (stopped) return;
+    await step("retry-webhooks", retryWebhooksOnce);
+    if (!stopped) retryTimer = setTimeout(retryTick, intervalMs);
+  };
   timer = setTimeout(tick, intervalMs);
-  return { stop: () => { stopped = true; if (timer) clearTimeout(timer); } };
+  retryTimer = setTimeout(retryTick, intervalMs);
+  return {
+    stop: () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      if (retryTimer) clearTimeout(retryTimer);
+    },
+  };
 }

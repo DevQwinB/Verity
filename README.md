@@ -66,8 +66,9 @@ and `backend/src/chain/canonical.ts`.
 
 | Path | What |
 |---|---|
-| `contracts/` | Soroban contracts: `escrow-gate`, `zk-verifier-registry`, `example-marketplace-escrow` (reference only, not deployed), shared `common` types |
+| `contracts/` | Soroban contracts: `escrow-gate`, `zk-verifier-registry`, `example-marketplace-escrow` (reference escrow, deployed by `deploy_testnet.sh` for the smoke test; no real marketplace uses it), shared `common` types |
 | `backend/` | Fastify API, SEP-10 auth, chain indexer, keeper/scheduler |
+| `packages/sdk/` | `@verity/sdk`, the TypeScript library for integrators ([TypeScript SDK](#typescript-sdk)) |
 | `reexecutor-agent/` | Worker that replays assignments and attests on-chain with its own key |
 | `frontend/` | Next.js dashboard (Freighter wallet) |
 | `db/` | Kysely schema, migrations, embedded Postgres for Docker-free dev |
@@ -147,6 +148,12 @@ votes wrong is slashed exactly the on-chain rate and can then withdraw. For
 every verdict it checks how the contract says it was reached and verifies the
 signed attestation. It never attests on a fleet re-executor's behalf — the
 running agents do that.
+
+`escrow-honest` and `escrow-dishonest` also drive
+[`example-marketplace-escrow`](#gating-a-marketplaces-escrow): the challenger
+account escrows 100 XLM for the agent, and `release()` must pay the agent for
+honest work and refund the poster for dishonest work. They need a deployment
+that records the escrow contract.
 
 Two slower modes wait out real challenge windows:
 
@@ -355,13 +362,21 @@ Deterministic tasks run in a sandboxed JavaScript runtime:
     private, loopback, link-local, multicast, documentation and reserved ranges — plus IPv6
     forms that wrap IPv4 addresses — are rejected, and the request connects directly to the
     validated IP.
-14. **Redirects and response codes.** Redirects are not followed; HTTP 3xx status codes
+14. **Redirects, response codes, and encodings.** When the host has several addresses, all of them are
+    checked and tried in turn, IPv4 first, while the connection itself fails (refused, unreachable or
+    timed out). Once an address accepts the connection its answer is final. If the worker has no route
+    to any of the addresses (for example an IPv6-only target on an IPv4-only host), that is a fault of
+    this host: it casts no vote. Redirects are not followed; HTTP 3xx status codes
     are treated as a mismatch. Definitive 4xx statuses (for example 404 or 410) and other
     non-2xx responses are also mismatches. Statuses 401, 403, 408, 429, 451 and anything
     from 500 up, DNS failures, timeouts, and network errors are treated as transient: the worker retries for up to `min(RETRIEVAL_RETRY_BUDGET_S, challenge window / 2)`
     seconds (default `RETRIEVAL_RETRY_BUDGET_S` is 120 s), verifies its own network
     connectivity (via `CONNECTIVITY_CHECK_URL`, defaulting to `SOROBAN_RPC_URL`), and requires proof of public internet access (via `INTERNET_CHECK_URL`, defaulting to Horizon) if the connectivity probe resolves to a private address, only voting mismatch if public internet access is proven. Each HTTP request
-    times out after 10 s of silence or 30 s overall, and response bodies are capped at 1,000,000 bytes.
+    times out after 10 s of silence or 30 s overall, and response bodies are capped at 1,000,000 decompressed bytes.
+    On a 2xx response, `Content-Encoding: gzip`, `x-gzip`, `deflate` and `br` are decompressed, and
+    any other non-identity encoding, or a body that fails to decompress, is a mismatch. The status of a
+    non-2xx response decides on its own, whatever its encoding. Bodies are always decoded as UTF-8,
+    with one leading byte-order mark (BOM) removed; the `charset` parameter is ignored.
 15. **JSON pointers.** If the response body is JSON, an optional RFC 6901 pointer (e.g. `/data/0/price`)
     selects the targeted value (`~1` escapes `/`, `~0` escapes `~`). The pointer must start
     with `/`; an empty pointer `""` selects the entire document. A pointer that fails to resolve
@@ -405,8 +420,10 @@ a settlement that cannot pay it fails. See
 ### Gating a marketplace's escrow
 
 `example-marketplace-escrow` is the reference for a marketplace that holds a
-bounty and pays it only on Verity's verdict. It is not deployed. Each escrow
-names its own SEP-41 token, so a bounty can be held in USDC while EscrowGate
+bounty and pays it only on Verity's verdict. `scripts/deploy_testnet.sh`
+deploys it next to `EscrowGate` and records
+`example_marketplace_escrow_contract_id`; no real marketplace is integrated.
+Each escrow names its own SEP-41 token, so a bounty can be held in USDC while EscrowGate
 keeps taking bonds in its own asset:
 
 1. The poster calls
@@ -420,7 +437,11 @@ keeps taking bonds in its own asset:
 2. The payee reads the escrow with `get_escrow(escrow_id)` and submits to
    EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to the
    escrow id: 32 bytes, all zero except the last 8, which hold the id
-   big-endian. Its bond is posted in the gate's asset, not in USDC.
+   big-endian. Its bond is posted in the gate's asset, not in USDC. Through
+   this API, send those 32 bytes as 64 hex characters in `escrow_ref` (in the
+   dashboard, the escrow reference field): escrow `7` is 62 zeros then `07`.
+   A reference in that 32-byte hex form is committed as it is; any other string
+   is committed as its SHA-256, which `release()` will not match.
 3. Once there is a verdict, anyone calls `release(escrow_id, submission_id)`.
    It refuses a submission by another agent, for another escrow, or declaring
    another `escrow_value`. `verified` pays the `amount` of `token` to the payee;
@@ -442,6 +463,32 @@ The example accepts any token contract. A marketplace that promises payment in a
 particular asset should check `token` against the assets it supports, and a payee
 should check it before taking the work.
 
+## TypeScript SDK
+
+`packages/sdk` (`@verity/sdk`) wraps the flow below for integrators:
+`VerityClient` (SEP-10 login, artifact upload, build, sign and relay, waiting
+for the verdict and the attestation), `verifyAttestation`, `verifyWebhook`,
+`canonicalJson` and `canonicalHash`. It is part of this workspace and is not
+published to npm:
+
+```bash
+pnpm --filter @verity/sdk build
+```
+
+Before signing, the client checks that a login challenge cannot be executed and
+that a submission transaction is the `submit()` call you asked for. Pass
+`networkPassphrase` and `escrowGateContractId` from your deployment record so
+the API does not choose them, and give `verifyAttestation` a signer you got the
+same way.
+
+With `pnpm dev` running, this submits deterministic work with a funded testnet
+account, waits for the verdict and verifies the attestation. It sends a real
+testnet transaction and locks a real bond:
+
+```bash
+AGENT_SECRET_KEY=S... pnpm --filter @verity/sdk exec tsx examples/submit.ts
+```
+
 ## API
 
 SEP-10 JWT auth (`GET /auth?account=G…`, sign, `POST /auth`). Every
@@ -453,8 +500,8 @@ call it was built for.
 | Endpoint | Auth | Purpose |
 |---|---|---|
 | `GET /auth?account=G…` | — | SEP-10 challenge: `{ transaction, network_passphrase }` |
-| `POST /auth` | — | signed challenge in, `{ token }` out (400 `{ error }` on failure) |
-| `GET /health`, `/health/live` | — | readiness (DB, RPC, indexer) / liveness |
+| `POST /auth` | — | signed challenge in, `{ token }` out (400 `{ error }` on failure, 503 if the account cannot be read from the RPC) |
+| `GET /health`, `/health/live` | — | readiness (DB, RPC, RPC network matches `NETWORK_PASSPHRASE`, indexer) / liveness |
 | `GET /v1/config` | — | the contract's live rules |
 | `POST /v1/artifacts` | Bearer | upload a content-addressed artifact |
 | `GET /v1/artifacts/:hash` | — | public by design; 400 for a malformed hash, 404 if unknown |
@@ -485,10 +532,21 @@ call it was built for.
 
 `GET /auth?account=G…` returns a SEP-10 challenge transaction (valid for
 300 seconds) plus `network_passphrase`; sign it and `POST /auth` with
-`{ transaction }` to get `{ token }`. Send `Authorization: Bearer <token>`
-on the routes marked above. The JWT lasts **1 hour** and carries the account
-as `sub`; a missing header is 401 `{ "error": "missing bearer token" }` and a
-bad or expired token 401 `{ "error": "invalid or expired token" }`.
+`{ transaction }` to get `{ token }`.
+
+For an account that exists on the ledger, the signatures on the challenge must
+add up to its medium threshold using its on-chain ed25519 signers (at least 1
+when the threshold is 0), so a revoked master key (weight 0) cannot sign in and
+a multisig account signs in with enough of its signers. An account that does
+not exist yet is verified against its own master key. Failing either is 400
+`{ error }`. If the Soroban RPC cannot be read, the answer is 503 `{ error }`
+and no token is issued.
+
+Send `Authorization: Bearer <token>`
+on the routes marked above. The JWT lasts
+**1 hour** and carries the account as `sub`; a missing header is 401
+`{ "error": "missing bearer token" }` and a bad or expired token 401
+`{ "error": "invalid or expired token" }`.
 `GET /.well-known/stellar.toml` advertises the auth endpoint and signing key.
 `GET /auth`, `POST /auth`, and `OPTIONS /auth` send `Access-Control-Allow-Origin: *`
 so browser wallets can complete SEP-10 directly from third-party origins.
@@ -642,12 +700,16 @@ whose timestamp is outside a tolerance window (for example 5 minutes) to stop
 replays, and use the delivery id to deduplicate. A valid HMAC shows that a
 holder of the shared secret authenticated these bytes; it does not prove the
 verdict or other payload data is correct. Any holder of the secret can
-generate signatures. This minimal Node.js receiver verifies the
-header using a constant-time comparison:
+generate signatures.
+
+This minimal receiver uses `verifyWebhook` from the
+[TypeScript SDK](#typescript-sdk), which checks the headers, the timestamp and
+the signature before parsing. Save it inside `packages/sdk` (or in a workspace
+package that depends on `@verity/sdk`) after building the SDK:
 
 ```js
 import { createServer } from "node:http";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { verifyWebhook } from "@verity/sdk";
 
 const secret = process.env.VERITY_WEBHOOK_SECRET;
 if (!secret || secret.length < 8) throw new Error("Set VERITY_WEBHOOK_SECRET");
@@ -660,32 +722,22 @@ createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const rawBody = Buffer.concat(chunks);
-  const provided = req.headers["x-verity-signature"];
-  const timestamp = req.headers["x-verity-timestamp"];
-  const deliveryId = req.headers["x-verity-delivery"];
-  const age = Math.abs(Date.now() / 1000 - Number(timestamp));
-  if (typeof timestamp !== "string" || typeof deliveryId !== "string" || !(age <= 300)) {
+
+  let message;
+  try {
+    message = verifyWebhook({ rawBody, headers: req.headers, secret, toleranceS: 300 });
+  } catch {
     res.writeHead(401).end();
     return;
   }
-  const expected = createHmac("sha256", secret)
-    .update(`${timestamp}.${deliveryId}.`)
-    .update(rawBody)
-    .digest();
-
-  const valid = typeof provided === "string"
-    && /^[0-9a-f]{64}$/.test(provided)
-    && timingSafeEqual(Buffer.from(provided, "hex"), expected);
-  if (!valid) {
-    res.writeHead(401).end();
-    return;
-  }
-
-  const message = JSON.parse(rawBody.toString("utf8"));
-  console.log(message.event, message.data);
+  console.log(message.deliveryId, message.event, message.data);
   res.writeHead(204).end();
 }).listen(8080);
 ```
+
+Without the SDK, compare `x-verity-signature` in constant time with the
+HMAC-SHA256 of `${timestamp}.${deliveryId}.` followed by the raw body, and
+reject timestamps outside your tolerance.
 
 **URL rule: public addresses only.** Use a publicly reachable `http:` or
 `https:` receiver URL whose host resolves. At registration, an unresolvable
@@ -708,15 +760,17 @@ An application-level address check is not network isolation: operators should
 also enforce outbound egress filtering on the host for the backend and
 re-executor workers.
 
-**Delivery is best-effort: one attempt, no retry.** A delivery times out
-after 5 seconds. HTTP 2xx counts as delivered; other responses, timeouts,
-redirects, and transport failures count as failed. The backend records
-delivery attempts internally but provides no delivery-history API.
-Deliveries run in the background after the verdict is recorded and never
-block verdict handling. Failed HTTP responses and transport errors are
-recorded in `webhook_delivery` and logged by the dispatcher; a delivery still
-in flight when the process exits stays `pending`.
-No delivery to a receiver is guaranteed.
+**Delivery is best-effort, with retries.** A delivery times out after 5
+seconds and counts as delivered only on HTTP 2xx. Timeouts, transport errors,
+5xx, 408 and 429 are retried up to 8 attempts in total, waiting 1, 2, 4, 8, 16,
+32 and then 64 minutes between them (about two hours); other 4xx answers and
+redirects are final. Every attempt keeps the same `x-verity-delivery` id, is
+signed with a fresh timestamp, and re-runs the address check. Inactive
+subscriptions are not retried. Retries run on the backend's workers
+(`RUN_WORKERS`); a delivery that was still `pending` when the process exited is
+picked up once it is 5 minutes old. The backend records attempts internally but
+provides no delivery-history API. Sending happens after the verdict is recorded
+and never blocks it. No delivery to a receiver is guaranteed.
 
 
 ### Verify an attestation
@@ -766,7 +820,9 @@ Verdicts are `verified`, `slashed` or `expired_unverified`.
 `payload.issued_at` is inside the signed bytes; the response-level
 `issued_at` is the database export time and is **not** signed.
 
-From the repository root after `pnpm install`, run this Node.js example.
+From the repository root after `pnpm install`, run this Node.js example. It
+uses `verifyAttestation` from the [TypeScript SDK](#typescript-sdk), so it
+builds the SDK and runs inside `packages/sdk`.
 Set `SUBMISSION_ID` to a real settled UUID. `API` defaults to the local
 backend; `DEPLOYMENT` selects the trusted deployment file (default `testnet`).
 If your keeper rotated, first verify its **new** G-address through a
@@ -779,60 +835,40 @@ not one supplied by an untrusted API. A valid signature alone does not
 prove that the attestation concerns the UUID or contract you requested.
 
 ```bash
+pnpm --filter @verity/sdk build
+cd packages/sdk
 SUBMISSION_ID=00000000-0000-0000-0000-000000000000 node --input-type=module <<'JS'
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-const require = createRequire(new URL("./backend/package.json", import.meta.url));
-const { Keypair } = require("@stellar/stellar-sdk");
+import { verifyAttestation } from "@verity/sdk";
 
 const API = process.env.API ?? "http://localhost:3001";
 const id = process.env.SUBMISSION_ID;
 if (!id) throw new Error("Set SUBMISSION_ID to a settled Verity submission UUID");
 const deployment = JSON.parse(readFileSync(
-  `deployments/${process.env.DEPLOYMENT ?? "testnet"}.json`, "utf8"
+  `../../deployments/${process.env.DEPLOYMENT ?? "testnet"}.json`, "utf8"
 ));
 const response = await fetch(`${API}/v1/submissions/${encodeURIComponent(id)}/attestation`);
 if (!response.ok) throw new Error(`Attestation HTTP ${response.status}: ${await response.text()}`);
 const att = await response.json();
-if (att.signature_algorithm !== "ed25519") throw new Error("Unexpected algorithm");
-const trustedSigner = process.env.TRUSTED_KEEPER_PUBLIC_KEY ?? deployment.keeper_public_key;
-if (!trustedSigner || att.signer !== trustedSigner)
-  throw new Error("Unexpected keeper signer");
-const key = Keypair.fromPublicKey(att.signer);
-const signature = Buffer.from(att.signature, "base64");
-// Mirror backend/src/chain/canonical.ts; compare before trusting att.payload.
-function canonicalJson(value) {
-  if (value === undefined) return "null";
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
-}
-if (typeof att.canonical !== "string" || canonicalJson(att.payload) !== att.canonical)
-  throw new Error("Attestation payload does not match signed canonical bytes");
-if (att.payload?.attestor?.stellar_account !== att.signer)
-  throw new Error("Attestation signer does not match attestor");
-const message = Buffer.from(att.canonical, "utf8");
-if (signature.length !== 64 || !key.verify(message, signature))
-  throw new Error("Invalid attestation signature");
-if (key.verify(Buffer.concat([message, Buffer.from(" ")]), signature))
-  throw new Error("Tampered canonical string unexpectedly verified");
-// Bind the authenticated bytes to this request and the selected deployment.
-if (att.payload?.schema !== "verity.attestation.v2")
-  throw new Error("Unexpected attestation schema");
-if (att.payload?.subject?.submission_id !== id)
-  throw new Error("Attestation does not belong to the requested submission");
-if (typeof deployment.network_passphrase !== "string" ||
-    !deployment.network_passphrase ||
-    att.payload.network_passphrase !== deployment.network_passphrase)
-  throw new Error("Attestation network does not match the trusted deployment");
-if (typeof deployment.escrow_gate_contract_id !== "string" ||
-    !deployment.escrow_gate_contract_id ||
-    att.payload.escrow_gate_contract_id !== deployment.escrow_gate_contract_id)
-  throw new Error("Attestation contract does not match the trusted deployment");
-console.log("Signature valid; signer, submission and deployment context verified");
+
+const payload = verifyAttestation(att, {
+  trustedSigner: process.env.TRUSTED_KEEPER_PUBLIC_KEY ?? deployment.keeper_public_key,
+  networkPassphrase: deployment.network_passphrase,
+  escrowGateContractId: deployment.escrow_gate_contract_id,
+  submissionId: id,
+});
+
+console.log("Signature valid; signer, submission and deployment context verified:", payload.claim?.verdict);
 JS
 ```
+
+Without the SDK, check all of the following. `signature_algorithm` is
+`ed25519`; `signer` equals your trusted key and
+`payload.attestor.stellar_account`; the canonical JSON of `payload` equals
+`canonical`; the signature verifies over the UTF-8 bytes of `canonical` with
+your trusted key; and `schema` is `verity.attestation.v2`, with
+`subject.submission_id`, `network_passphrase` and `escrow_gate_contract_id`
+matching the request and your deployment record.
 
 A valid signature shows that Verity's keeper key attested to these verdict
 record bytes; it is not a cryptographic proof of correctness. Check the
@@ -850,9 +886,14 @@ full tally.
 - **What "verified" covers.** The input and claimed-output hashes are
   committed on-chain; the function is stored by hash but not committed. A
   verdict means "consistent with the artifacts the agent declared".
-- **No escrow is gated yet.** `example-marketplace-escrow` shows the
-  integration, including a poster deadline and refund, but is not deployed;
-  `escrow_value` is declared by the agent.
+- **No real marketplace is integrated.** `example-marketplace-escrow` is a
+  reference that `deploy_testnet.sh` deploys and the `escrow-honest` and
+  `escrow-dishonest` smoke scenarios drive: XLM escrowed, then paid to the
+  agent on `verified` or returned to the poster on `slashed`, with both
+  balances checked. That shows the pattern, not real use. The committed
+  `deployments/testnet.json` predates it and records no escrow, so those two
+  scenarios need a new deployment. `escrow_value` is still declared by the
+  agent.
 - **Voter set.** Stake is free on testnet, so an open voter set could be
   captured at no cost. Deployments here run with `reexecutor_allowlist` on:
   the admin approves which staked accounts may vote.
@@ -871,7 +912,7 @@ full tally.
   schema is not published.
 - **False-accept rate** needs a manual audit sample and is reported as `null`.
 - **One backend instance** runs the indexer and keeper; artifacts are on its
-  local disk; webhooks are delivered once with no retry.
+  local disk; webhook retries stop after 8 attempts, about two hours.
 - **Containers.** CI builds the three images, and its `compose-up` job starts
   Postgres, the migration, the backend and the dashboard from
   `docker-compose.yml` with throwaway keys against the dev deployment's
