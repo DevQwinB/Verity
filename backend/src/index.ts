@@ -6,6 +6,7 @@ import { db } from "./db.js";
 import { assertRpcNetwork, server } from "./chain/rpc.js";
 import { startIndexer } from "./workers/indexer.js";
 import { startScheduler } from "./workers/scheduler.js";
+import { assertContractMatch } from "./workers/contract-guard.js";
 
 async function main() {
   const app = await buildApp();
@@ -23,6 +24,18 @@ async function main() {
     gateId: env.ESCROW_GATE_CONTRACT_ID,
     warn: (message) => app.log.warn(message),
   });
+  // Also before anything is served, and before the indexer can create a cursor.
+  // An API-only instance writes nothing chain-derived, so it is not blocked.
+  if (env.RUN_WORKERS) {
+    await assertContractMatch(env.ESCROW_GATE_CONTRACT_ID, {
+      logger: app.log,
+      exit: async (code) => {
+        await app.close().catch((err) => app.log.error(err));
+        await db.destroy().catch((err) => app.log.error(err));
+        process.exit(code);
+      },
+    });
+  }
   await app.listen({ port: env.PORT, host: "0.0.0.0" });
 
   // The indexer owns the chain cursor and the scheduler signs with the keeper

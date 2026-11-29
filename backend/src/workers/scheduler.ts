@@ -18,10 +18,27 @@ import { challengeResolutionMethod, fromChainResolution, fromChainResolutionMeth
 import { recordTerminalVerdict } from "../modules/submissions/verdict.js";
 import { exportAttestation } from "../modules/attestations/export.js";
 import { escalateToFullReplay, topUpAssignments } from "../modules/reexecutors/assignment.js";
-import { dispatchWebhook } from "../modules/webhooks/dispatcher.js";
+import { recordOpenedChallenge } from "../modules/submissions/challenge.js";
 import type { ChainTxStatus } from "../modules/submissions/supersede.js";
 import { adoptSubmission, maybeEarlyFinalize } from "./indexer.js";
 import { decideDraftPurge } from "./draft-purge.js";
+
+/** The chain calls the scheduler passes make, gathered so the database-backed
+ * tests can run them without an RPC. */
+export const schedulerChain = {
+  readSubmission: (chainSubmissionId: string) => readSubmission(chainSubmissionId),
+  readChallenge: (chainSubmissionId: string) => readChallenge(chainSubmissionId),
+  finalizeOnChain: (chainSubmissionId: string) => finalizeOnChain(chainSubmissionId),
+  resolveChallengeOnChain: (chainSubmissionId: string) => resolveChallengeOnChain(chainSubmissionId),
+  releaseAttestationLockOnChain: (chainSubmissionId: string, reexecutor: string) =>
+    releaseAttestationLockOnChain(chainSubmissionId, reexecutor),
+};
+
+/** recordTerminalVerdict reading through the same seam. */
+const recordVerdict = (submissionRowId: string, status: string, txHash?: string | null) =>
+  recordTerminalVerdict(submissionRowId, status, txHash, undefined, {
+    readSubmission: schedulerChain.readSubmission,
+  });
 
 export interface ReadyToSettleSubmission {
   status: string;
@@ -78,8 +95,8 @@ export async function sweepOnce(): Promise<number> {
       .where("id", "=", sub.id)
       .execute();
     try {
-      const { status, txHash } = await finalizeOnChain(sub.chain_submission_id!);
-      await recordTerminalVerdict(sub.id, status, txHash);
+      const { status, txHash } = await schedulerChain.finalizeOnChain(sub.chain_submission_id!);
+      await recordVerdict(sub.id, status, txHash);
     } catch (err) {
       console.error(`[scheduler] finalize failed for submission ${sub.id}:`, err);
     }
@@ -134,10 +151,10 @@ export async function resolveChallengesOnce(): Promise<number> {
   let resolved = 0;
   for (const row of open) {
     try {
-      const record = await readSubmission(row.chain_submission_id!);
+      const record = await schedulerChain.readSubmission(row.chain_submission_id!);
       if (!record || record.finalized || !consensusOutcome(record)) continue;
-      const { status, txHash } = await resolveChallengeOnChain(row.chain_submission_id!);
-      await recordTerminalVerdict(row.id, status, txHash);
+      const { status, txHash } = await schedulerChain.resolveChallengeOnChain(row.chain_submission_id!);
+      await recordVerdict(row.id, status, txHash);
       resolved++;
     } catch (err) {
       console.error(`[scheduler] resolve_challenge failed for submission ${row.id}:`, err);
@@ -170,8 +187,8 @@ export async function expireChallengesOnce(): Promise<number> {
   for (const row of stale) {
     await db.updateTable("submission").set({ finalize_attempted_at: new Date() }).where("id", "=", row.id).execute();
     try {
-      const { status, txHash } = await finalizeOnChain(row.chain_submission_id!);
-      await recordTerminalVerdict(row.id, status, txHash);
+      const { status, txHash } = await schedulerChain.finalizeOnChain(row.chain_submission_id!);
+      await recordVerdict(row.id, status, txHash);
     } catch (err) {
       console.error(`[scheduler] challenge expiry failed for submission ${row.id}:`, err);
     }
@@ -212,7 +229,7 @@ export async function settleOnce(): Promise<number> {
       // Vote events can be lost for good (RPC retention, a skipped event), so
       // after a grace period settle the votes we do know about rather than
       // leaving every one of them locked.
-      const record = await readSubmission(sub.chain_submission_id!);
+      const record = await schedulerChain.readSubmission(sub.chain_submission_id!);
       if (!record) continue;
 
       if (!sub.resolution_method && record.resolution_method) {
@@ -239,7 +256,7 @@ export async function settleOnce(): Promise<number> {
 
       for (const vote of votes) {
         if (vote.lock_released_at) continue;
-        await releaseAttestationLockOnChain(sub.chain_submission_id!, vote.stellar_account);
+        await schedulerChain.releaseAttestationLockOnChain(sub.chain_submission_id!, vote.stellar_account);
         await db
           .updateTable("replay")
           .set({ lock_released_at: new Date() })
@@ -592,13 +609,13 @@ export async function reconcileOnce(): Promise<number> {
   let changed = 0;
   for (const row of open) {
     try {
-      const record = await readSubmission(row.chain_submission_id!);
+      const record = await schedulerChain.readSubmission(row.chain_submission_id!);
       if (!record) continue;
 
       if (record.finalized) {
         const status = fromChainVerdict(record.verdict);
         if (status !== row.status) {
-          await recordTerminalVerdict(row.id, status);
+          await recordVerdict(row.id, status);
           changed++;
         }
         continue;
@@ -653,7 +670,7 @@ export async function reconcileOnce(): Promise<number> {
 
       if (!shouldCheck) continue;
 
-      const chainChallenge = await readChallenge(row.chain_submission_id!);
+      const chainChallenge = await schedulerChain.readChallenge(row.chain_submission_id!);
       if (!chainChallenge) continue;
 
       if (row.status !== "disputed") {
@@ -675,30 +692,16 @@ export async function reconcileOnce(): Promise<number> {
       });
 
       if (decision.action === "insert") {
-        const inserted = await db
-          .insertInto("challenge")
-          .values(decision.values)
-          .onConflict((oc) => oc.doNothing())
-          .returningAll()
-          .executeTakeFirst();
+        // decision.dispatchWebhook is always set for an insert; the delivery
+        // rows commit with the challenge row.
+        const inserted = await recordOpenedChallenge({
+          challenge: decision.values,
+          marketplaceId: row.marketplace_id,
+          markDisputed: decision.markDisputed,
+        });
 
         if (inserted) {
-          if (decision.markDisputed) {
-            await db
-              .updateTable("submission")
-              .set({ status: "disputed", updated_at: new Date() })
-              .where("id", "=", row.id)
-              .where("status", "=", "pending")
-              .execute();
-          }
           await escalateToFullReplay(row.id);
-          if (decision.dispatchWebhook) {
-            await dispatchWebhook(row.marketplace_id, "submission.disputed", {
-              submission_id: row.id,
-              status: "disputed",
-              tx_hash: null,
-            }).catch((err) => console.error("[scheduler] webhook dispatch failed:", err));
-          }
           changed++;
         }
       } else if (decision.action === "update") {
