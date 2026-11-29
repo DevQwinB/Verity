@@ -1,23 +1,28 @@
 import { buildApp } from "./app.js";
+import { assertBondAssetMatchesGate } from "./chain/bond-asset.js";
+import { escrowGateAsKeeper } from "./chain/clients.js";
 import { env } from "./config/env.js";
 import { db } from "./db.js";
-import { checkNetwork, server } from "./chain/rpc.js";
+import { assertRpcNetwork, server } from "./chain/rpc.js";
 import { startIndexer } from "./workers/indexer.js";
 import { startScheduler } from "./workers/scheduler.js";
 
 async function main() {
-  try {
-    const net = await server.getNetwork();
-    const networkErr = checkNetwork(env.NETWORK_PASSPHRASE, net.passphrase);
-    if (networkErr) {
-      console.error(networkErr);
-      process.exit(1);
-    }
-  } catch (err) {
-    console.warn("[startup] warning: could not reach SOROBAN_RPC_URL to verify network passphrase:", err);
-  }
-
-  const app = buildApp();
+  const app = await buildApp();
+  // First: every later chain read means nothing if the RPC serves another network.
+  await assertRpcNetwork({
+    read: async () => (await server.getNetwork()).passphrase,
+    expected: env.NETWORK_PASSPHRASE,
+    warn: (message) => app.log.warn(message),
+  });
+  // Before anything is served: a backend configured for another token than
+  // the gate takes would tell every client to approve the wrong one.
+  await assertBondAssetMatchesGate({
+    read: async () => (await escrowGateAsKeeper.get_bond_asset()).result,
+    configured: env.BOND_ASSET_CONTRACT_ID,
+    gateId: env.ESCROW_GATE_CONTRACT_ID,
+    warn: (message) => app.log.warn(message),
+  });
   await app.listen({ port: env.PORT, host: "0.0.0.0" });
 
   // The indexer owns the chain cursor and the scheduler signs with the keeper

@@ -29,7 +29,9 @@ Object.assign(process.env, {
   HOME_DOMAIN: "localhost",
 });
 
-const { parseGateCall, assertGateCall, checkNetwork } = await import("./rpc.js");
+const { parseGateCall, assertGateCall, assertSimulated, buildWithAccountCheck, checkNetwork, assertRpcNetwork } =
+  await import("./rpc.js");
+const { contractErrorName } = await import("./actions.js");
 const { HttpError } = await import("../http-error.js");
 
 function expectHttpError(
@@ -71,6 +73,48 @@ describe("checkNetwork", () => {
       err,
       `SOROBAN_RPC_URL serves "${Networks.PUBLIC}" but NETWORK_PASSPHRASE is "${Networks.TESTNET}"`
     );
+  });
+});
+
+describe("assertRpcNetwork", () => {
+  const run = (read: () => Promise<string>, timeoutMs?: number) => {
+    const warnings: string[] = [];
+    const done = assertRpcNetwork({
+      read,
+      expected: Networks.TESTNET,
+      warn: (message) => warnings.push(message),
+      timeoutMs,
+    });
+    return { done, warnings };
+  };
+
+  it("stops startup with both passphrases when the RPC serves another network", async () => {
+    const { done, warnings } = run(async () => Networks.FUTURENET);
+    await assert.rejects(done, {
+      message: `SOROBAN_RPC_URL serves "${Networks.FUTURENET}" but NETWORK_PASSPHRASE is "${Networks.TESTNET}"`,
+    });
+    assert.deepEqual(warnings, []);
+  });
+
+  it("starts silently on the configured network", async () => {
+    const { done, warnings } = run(async () => Networks.TESTNET);
+    await done;
+    assert.deepEqual(warnings, []);
+  });
+
+  it("warns and starts when the RPC cannot be reached", async () => {
+    const { done, warnings } = run(async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    await done;
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /not verified: ECONNREFUSED/);
+  });
+
+  it("does not wait forever on an RPC that never answers", async () => {
+    const { done, warnings } = run(() => new Promise<string>(() => {}), 20);
+    await done;
+    assert.match(warnings[0], /no answer within 20 ms/);
   });
 });
 
@@ -447,5 +491,113 @@ describe("assertGateCall", () => {
     });
     assert.equal(res.fn, "challenge");
     assert.equal(res.args[1], 42n);
+  });
+});
+
+describe("assertSimulated", () => {
+  it("accepts a successful simulation", () => {
+    const assembled = {
+      simulation: {
+        transactionData: {} as any,
+        minResourceFee: "100",
+        events: [],
+        results: [],
+      } as any,
+    };
+    assert.doesNotThrow(() => assertSimulated(assembled));
+  });
+
+  it("throws 422 if simulation is missing", () => {
+    expectHttpError(
+      () => assertSimulated({} as any),
+      422,
+      "simulation missing from assembled transaction"
+    );
+  });
+
+  it("throws contract error when simulation fails with contract error code", () => {
+    const assembled = {
+      simulation: {
+        error: "HostError: Error(Contract, #11)",
+      } as any,
+    };
+    assert.throws(
+      () => assertSimulated(assembled),
+      (e: unknown) => {
+        assert.ok(e instanceof Error);
+        assert.equal(contractErrorName(e), "BondTooLow");
+        return true;
+      }
+    );
+  });
+
+  it("throws HttpError 422 for non-contract simulation error", () => {
+    const assembled = {
+      simulation: {
+        error: "HostError: Error(Budget, ExceededLimit)",
+      } as any,
+    };
+    expectHttpError(
+      () => assertSimulated(assembled),
+      422,
+      "simulation failed: HostError: Error(Budget, ExceededLimit)"
+    );
+  });
+
+  it("throws HttpError 409 when simulation reports restore needed", () => {
+    const assembled = {
+      simulation: {
+        transactionData: {} as any,
+        restorePreamble: {
+          transactionData: {} as any,
+          minResourceFee: "100",
+        },
+      } as any,
+    };
+    expectHttpError(
+      () => assertSimulated(assembled),
+      409,
+      "contract state expired and needs restoring"
+    );
+  });
+});
+
+describe("buildWithAccountCheck", () => {
+  it("returns function result on success", async () => {
+    const result = await buildWithAccountCheck(async () => 123);
+    assert.equal(result, 123);
+  });
+
+  it("maps Account not found to HttpError 400 with helpful message", async () => {
+    const account = "GBZXN7PIRZGNMHGA72W2M2UMQLF5RHYU3D3B3PFFXGG3QFF4TGG6A62V";
+    await assert.rejects(
+      () =>
+        buildWithAccountCheck(async () => {
+          throw new Error(`Account not found: ${account}`);
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof HttpError);
+        assert.equal(err.statusCode, 400);
+        assert.equal(
+          err.message,
+          `account ${account} does not exist on this network; fund it first`
+        );
+        return true;
+      }
+    );
+  });
+
+  it("rethrows other errors unchanged", async () => {
+    await assert.rejects(
+      () =>
+        buildWithAccountCheck(async () => {
+          throw new Error("unrelated error");
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.equal((err as Error).message, "unrelated error");
+        return true;
+      }
+    );
   });
 });
