@@ -110,10 +110,10 @@ tops it up.
 
 ## 3. Start it
 
-> **Note on docker-compose.yml:** The container images build and the full stack
-> has been run from them with services started one by one, but `docker-compose.yml`
-> itself has not been executed end-to-end as the development environment lacked a
-> compose provider.
+> **Note on docker-compose.yml:** CI starts Postgres, the migration, the backend
+> and the dashboard from this file and checks their health. It does not run the
+> `fleet` profile below, which has not itself been executed with a compose
+> provider.
 
 ```bash
 docker compose --profile fleet up -d --build
