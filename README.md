@@ -265,6 +265,7 @@ services:
 | `POLL_INTERVAL_MS` | `3000` | Milliseconds between assignment polls (minimum `250`). |
 | `HEARTBEAT_INTERVAL_MS` | `15000` | Milliseconds between background liveness heartbeats (`POST /v1/reexecutors/:id/heartbeat`, minimum `1000`); keep well under the backend's `REEXECUTOR_LIVENESS_S` (`60` s). |
 | `RETRIEVAL_RETRY_BUDGET_S` | `120` | Seconds an unreachable retrieval target is retried before checking outbound connectivity and voting mismatch (capped at half the submission's challenge window, minimum `1`). |
+| `REPLAY_CONCURRENCY` | `1` | Assignments worked on at the same time (minimum `1`). Votes are still sent one at a time. |
 | `CONNECTIVITY_CHECK_URL` | `SOROBAN_RPC_URL` | Endpoint probed before blaming a retrieval target for a transient network failure; if unreachable, the worker casts no vote. |
 
 ## Writing replayable work
@@ -377,6 +378,10 @@ Deterministic tasks run in a sandboxed JavaScript runtime:
     any other non-identity encoding, or a body that fails to decompress, is a mismatch. The status of a
     non-2xx response decides on its own, whatever its encoding. Bodies are always decoded as UTF-8,
     with one leading byte-order mark (BOM) removed; the `charset` parameter is ignored.
+    A failed assignment is retried with exponential backoff and jitter (twice the poll interval,
+    doubling up to 60 s), never past the time left to vote. A longer `Retry-After` on a 429 or 503
+    is honoured, but an attempt still runs when the retry budget ends, before any mismatch vote.
+    Assignments whose deadline is closest run first.
 15. **JSON pointers.** If the response body is JSON, an optional RFC 6901 pointer (e.g. `/data/0/price`)
     selects the targeted value (`~1` escapes `/`, `~0` escapes `~`). The pointer must start
     with `/`; an empty pointer `""` selects the entire document. A pointer that fails to resolve

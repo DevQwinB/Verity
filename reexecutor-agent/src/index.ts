@@ -123,6 +123,8 @@ async function main() {
   // How long a retrieval target may stay unreachable before this worker
   // concludes it is the target's fault (never longer than half the window).
   const retrievalRetryBudgetS = numberEnv("RETRIEVAL_RETRY_BUDGET_S", 120, 1);
+  // Assignments replayed at the same time; each replay has its own thread.
+  const replayConcurrency = numberEnv("REPLAY_CONCURRENCY", 1, 1);
   // Any endpoint this worker must be able to reach anyway. If even this fails,
   // the problem is our network, and an unreachable target proves nothing.
   const connectivityCheckUrl = process.env.CONNECTIVITY_CHECK_URL || rpcUrl;
@@ -216,6 +218,8 @@ async function main() {
     client,
     publicKey,
     heartbeatIntervalMs: heartbeatMs,
+    pollIntervalMs: pollMs,
+    replayConcurrency,
     retrievalRetryBudgetS,
     connectivityCheckUrl,
     internetCheckUrl,

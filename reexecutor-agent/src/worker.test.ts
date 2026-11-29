@@ -268,6 +268,7 @@ describe("worker assignment and vote logic", () => {
   it("retries after any other contract error", async () => {
     const { worker, state } = harness({ attestError: "HostError: Error(Contract, #99)" });
     await worker.pollOnce();
+    state.nowMs += 60_000;
     await worker.pollOnce();
     assert.equal(state.reads, 2);
   });

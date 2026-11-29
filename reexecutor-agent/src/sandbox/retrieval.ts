@@ -40,7 +40,25 @@ export const RETRIEVAL_USER_AGENT = "Verity-Reexecutor/1 (+https://github.com/De
  * anything (after the retry budget a still-failing target is voted as a
  * mismatch).
  */
-export class RetrievalTransientError extends Error {}
+export class RetrievalTransientError extends Error {
+  constructor(
+    message: string,
+    /** How long the target asked to be left alone (Retry-After on 429/503). */
+    readonly retryAfterMs?: number
+  ) {
+    super(message);
+  }
+}
+
+/** A Retry-After header (delay in seconds, or an HTTP date) as milliseconds
+ * from `nowMs`; undefined when absent or unreadable. */
+export function parseRetryAfter(header: string | undefined, nowMs = Date.now()): number | undefined {
+  const value = header?.trim() ?? "";
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  // Date.parse reads stray numbers such as "1.5" as dates, so require a name.
+  const date = /[a-z]/i.test(value) ? Date.parse(value) : NaN;
+  return Number.isNaN(date) ? undefined : Math.max(0, date - nowMs);
+}
 
 /**
  * This host has no route to any of the target's checked addresses (an
@@ -137,7 +155,7 @@ function requestAddress(
   target: PinnedTarget,
   connectTimeoutMs: number,
   totalTimeoutMs: number
-): Promise<{ status: number; body: string }> {
+): Promise<{ status: number; body: string; retryAfter?: string }> {
   return new Promise((resolve, reject) => {
     const transport = target.url.protocol === "https:" ? https : http;
     const req = transport.get(
@@ -226,7 +244,7 @@ function requestAddress(
         stream.on("end", () => {
           const decoder = new TextDecoder("utf-8");
           const body = decoder.decode(Buffer.concat(chunks));
-          resolve({ status, body });
+          resolve({ status, body, retryAfter: res.headers["retry-after"] });
         });
       }
     );
@@ -271,7 +289,7 @@ function requestAddress(
 export async function getPinned(
   target: PinnedTarget,
   totalTimeoutMs = TOTAL_TIMEOUT_MS
-): Promise<{ status: number; body: string; address: string }> {
+): Promise<{ status: number; body: string; address: string; retryAfter?: string }> {
   const addresses = target.addresses ?? [{ address: target.address, family: target.family }];
   const end = Date.now() + totalTimeoutMs;
   const failures: ConnectFailure[] = [];
@@ -358,12 +376,24 @@ export async function runRetrieval(spec: RetrievalSpec): Promise<{ outputHash: s
     throw new Error("retrieval url must not contain credentials");
   }
   const target = await resolvePublicTarget(spec.url);
-  const res = await getPinned(target);
+  return evaluateResponse(spec, await getPinned(target));
+}
+
+/** Judges the response to a retrieval request: the output it yields, or the
+ * error runRetrieval documents. */
+export function evaluateResponse(
+  spec: RetrievalSpec,
+  res: { status: number; body: string; retryAfter?: string }
+): { outputHash: string; output: unknown; engine: string } {
   // A redirect could bounce to a private address, and a moved resource is a
   // legitimate mismatch anyway: the agent declared this URL, not another.
   if (res.status >= 300 && res.status < 400) throw new Error(`retrieval target redirected (HTTP ${res.status})`);
   if (isInconclusiveStatus(res.status)) {
-    throw new RetrievalTransientError(`retrieval target answered HTTP ${res.status}`);
+    const askedToWait = res.status === 429 || res.status === 503;
+    throw new RetrievalTransientError(
+      `retrieval target answered HTTP ${res.status}`,
+      askedToWait ? parseRetryAfter(res.retryAfter) : undefined
+    );
   }
   if (res.status < 200 || res.status >= 300) throw new Error(`retrieval target answered HTTP ${res.status}`);
 
