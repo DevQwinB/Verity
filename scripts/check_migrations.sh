@@ -60,7 +60,10 @@ done
 if [ "$CHECK_SCHEMA" = 1 ]; then
   echo "==> Checking that only Kysely's own tables are left"
   dump_schema "$WORK_DIR/down.sql"
-  leftover="$(grep -E '^CREATE ' "$WORK_DIR/down.sql" | grep -vE '^CREATE TABLE public\.kysely_migration(_lock)? ' || true)"
+  # pgcrypto, which 0001 creates, is the one thing allowed to stay: an extension
+  # is database-wide and may be in use by something other than these tables.
+  leftover="$(grep -E '^CREATE ' "$WORK_DIR/down.sql" \
+    | grep -vE '^CREATE TABLE public\.kysely_migration(_lock)? |^CREATE EXTENSION IF NOT EXISTS pgcrypto ' || true)"
   if [ -n "$leftover" ]; then
     echo "FATAL: the down migrations left these behind:" >&2
     echo "$leftover" >&2
