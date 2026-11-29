@@ -2,10 +2,10 @@
 
 //! Reference marketplace escrow contract — demonstrates the drop-in wrapper
 //! pattern a marketplace's own escrow contract uses to gate its `release()` on
-//! Verity's `EscrowGate.finalize()` before paying an agent. Deployed alongside
-//! `EscrowGate` on testnet so the smoke suite can prove real escrow payouts
-//! and refunds end-to-end; external integrators can copy the pattern (Rust) or
-//! reimplement against the exported `EscrowGate` contract spec.
+//! Verity's `EscrowGate.finalize()` before paying an agent.
+//! `deploy_testnet.sh` deploys it next to `EscrowGate` so the smoke suite can
+//! exercise a payout and a refund; external integrators can copy the pattern
+//! (Rust) or reimplement against the exported `EscrowGate` contract spec.
 //!
 //! The contract is initialized atomically at deployment via `__constructor`,
 //! fixing the Verity `EscrowGate` address so setup cannot be front-run. Each

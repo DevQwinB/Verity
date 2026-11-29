@@ -66,7 +66,7 @@ and `backend/src/chain/canonical.ts`.
 
 | Path | What |
 |---|---|
-| `contracts/` | Soroban contracts: `escrow-gate`, `zk-verifier-registry`, `example-marketplace-escrow` (reference escrow deployed alongside `escrow-gate` for smoke verification), shared `common` types |
+| `contracts/` | Soroban contracts: `escrow-gate`, `zk-verifier-registry`, `example-marketplace-escrow` (reference escrow, deployed by `deploy_testnet.sh` for the smoke test; no real marketplace uses it), shared `common` types |
 | `backend/` | Fastify API, SEP-10 auth, chain indexer, keeper/scheduler |
 | `reexecutor-agent/` | Worker that replays assignments and attests on-chain with its own key |
 | `frontend/` | Next.js dashboard (Freighter wallet) |
@@ -147,6 +147,12 @@ votes wrong is slashed exactly the on-chain rate and can then withdraw. For
 every verdict it checks how the contract says it was reached and verifies the
 signed attestation. It never attests on a fleet re-executor's behalf — the
 running agents do that.
+
+`escrow-honest` and `escrow-dishonest` also drive
+[`example-marketplace-escrow`](#gating-a-marketplaces-escrow): the challenger
+account escrows 100 XLM for the agent, and `release()` must pay the agent for
+honest work and refund the poster for dishonest work. They need a deployment
+that records the escrow contract.
 
 Two slower modes wait out real challenge windows:
 
@@ -405,10 +411,10 @@ a settlement that cannot pay it fails. See
 ### Gating a marketplace's escrow
 
 `example-marketplace-escrow` is the reference for a marketplace that holds a
-bounty and pays it only on Verity's verdict. It is deployed alongside
-`EscrowGate` on testnet for end-to-end smoke verification (no real external
-marketplace is integrated yet). Each escrow
-names its own SEP-41 token, so a bounty can be held in USDC while EscrowGate
+bounty and pays it only on Verity's verdict. `scripts/deploy_testnet.sh`
+deploys it next to `EscrowGate` and records
+`example_marketplace_escrow_contract_id`; no real marketplace is integrated.
+Each escrow names its own SEP-41 token, so a bounty can be held in USDC while EscrowGate
 keeps taking bonds in its own asset:
 
 1. The poster calls
@@ -422,7 +428,11 @@ keeps taking bonds in its own asset:
 2. The payee reads the escrow with `get_escrow(escrow_id)` and submits to
    EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to the
    escrow id: 32 bytes, all zero except the last 8, which hold the id
-   big-endian. Its bond is posted in the gate's asset, not in USDC.
+   big-endian. Its bond is posted in the gate's asset, not in USDC. Through
+   this API, send those 32 bytes as 64 hex characters in `escrow_ref` (in the
+   dashboard, the escrow reference field): escrow `7` is 62 zeros then `07`.
+   A reference in that 32-byte hex form is committed as it is; any other string
+   is committed as its SHA-256, which `release()` will not match.
 3. Once there is a verdict, anyone calls `release(escrow_id, submission_id)`.
    It refuses a submission by another agent, for another escrow, or declaring
    another `escrow_value`. `verified` pays the `amount` of `token` to the payee;
@@ -852,18 +862,14 @@ full tally.
 - **What "verified" covers.** The input and claimed-output hashes are
   committed on-chain; the function is stored by hash but not committed. A
   verdict means "consistent with the artifacts the agent declared".
-- **Reference escrow deployed, no external marketplace integrated yet.**
-  `example-marketplace-escrow` is deployed alongside `EscrowGate` and proven
-  end-to-end on testnet by the `escrow-honest` and `escrow-dishonest` smoke
-  scenarios (real XLM payouts on `Verified` and refunds on `Slashed`, in
-  addition to poster deadlines and `refund_expired`), but no real external
-  marketplace is integrated yet; `escrow_value` on standalone submissions is
-  declared by the agent. To bind a submission to an `example-marketplace-escrow`
-  escrow ID `N`, pass `escrow_ref` as the 64-char hex encoding of the 32-byte
-  reference with `N` as a big-endian `u64` in the final 8 bytes
-  (`bytes[24..32]`, `bytes[0..24]` zeroed); the backend passes raw 32-byte hex
-  `escrow_ref` values through verbatim while hashing arbitrary strings (such as
-  dashboard escrow references) with SHA-256.
+- **No real marketplace is integrated.** `example-marketplace-escrow` is a
+  reference that `deploy_testnet.sh` deploys and the `escrow-honest` and
+  `escrow-dishonest` smoke scenarios drive: XLM escrowed, then paid to the
+  agent on `verified` or returned to the poster on `slashed`, with both
+  balances checked. That shows the pattern, not real use. The committed
+  `deployments/testnet.json` predates it and records no escrow, so those two
+  scenarios need a new deployment. `escrow_value` is still declared by the
+  agent.
 - **Voter set.** Stake is free on testnet, so an open voter set could be
   captured at no cost. Deployments here run with `reexecutor_allowlist` on:
   the admin approves which staked accounts may vote.

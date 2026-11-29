@@ -309,6 +309,96 @@ type Scenario = (ctx: {
   nativeSacId: string | null;
 }) => Promise<void | (() => Promise<void>)>;
 
+const ESCROW_AMOUNT = 100n * XLM;
+/** More than any single transaction here pays in network fees. */
+const MAX_FEE = XLM;
+
+interface EscrowFlow {
+  escrowContractId: string;
+  nativeSacId: string;
+  escrowId: bigint;
+  submissionId: string;
+  chainId: string;
+  poster: string;
+  payee: string;
+}
+
+/** The poster (the challenger identity) escrows XLM for the agent, who then
+ * submits work bound to that escrow. */
+async function fundAndSubmit(
+  { agent, challenger, escrowContractId, nativeSacId }: Parameters<Scenario>[0],
+  name: string,
+  claimedOutput: unknown
+): Promise<EscrowFlow> {
+  if (!escrowContractId || !nativeSacId) {
+    throw new Error(
+      "this deployment records no example_marketplace_escrow_contract_id and native_xlm_sac_address: " +
+        "redeploy with scripts/deploy_testnet.sh, or set SMOKE_EXAMPLE_ESCROW_CONTRACT_ID and SMOKE_NATIVE_SAC_ADDRESS"
+    );
+  }
+  const poster = challenger.keypair.publicKey();
+  const payee = agent.keypair.publicKey();
+  const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+  const posterBefore = await readTokenBalance(nativeSacId, poster);
+
+  const created = await invokeContract(escrowContractId, challenger.keypair, "create_escrow", [
+    Address.fromString(poster).toScVal(),
+    Address.fromString(payee).toScVal(),
+    Address.fromString(nativeSacId).toScVal(),
+    nativeToScVal(ESCROW_AMOUNT, { type: "i128" }),
+    nativeToScVal(ESCROW_AMOUNT, { type: "i128" }), // escrow_value
+    nativeToScVal(deadline, { type: "u64" }),
+  ]);
+  const escrowId = BigInt(created.value as bigint | number | string);
+  console.log(`  create_escrow(#${escrowId}, 100 XLM) tx ${created.hash}`);
+
+  const funded = posterBefore - (await readTokenBalance(nativeSacId, poster));
+  if (funded < ESCROW_AMOUNT || funded >= ESCROW_AMOUNT + MAX_FEE) {
+    throw new Error(`expected the poster to pay ${ESCROW_AMOUNT} stroops plus a fee, paid ${funded}`);
+  }
+
+  const { id, chainId } = await submit(
+    agent,
+    name,
+    { type: "deterministic", functionSource: DOUBLE, input: { n: 21 }, claimedOutput },
+    { escrowRef: escrowRefFor(escrowId), escrowValue: ESCROW_AMOUNT }
+  );
+  return { escrowContractId, nativeSacId, escrowId, submissionId: id, chainId, poster, payee };
+}
+
+/** Releases the escrow and checks what each side received. Balances are read
+ * immediately around release(), so bonds settled earlier do not count; whoever
+ * signed pays the fee and so may be down by up to MAX_FEE. */
+async function releaseAndExpectBalances(
+  flow: EscrowFlow,
+  signer: Keypair,
+  expected: { payee: bigint; poster: bigint }
+) {
+  const read = async () => ({
+    payee: await readTokenBalance(flow.nativeSacId, flow.payee),
+    poster: await readTokenBalance(flow.nativeSacId, flow.poster),
+  });
+  const before = await read();
+  const released = await invokeContract(flow.escrowContractId, signer, "release", [
+    nativeToScVal(flow.escrowId, { type: "u64" }),
+    nativeToScVal(BigInt(flow.chainId), { type: "u64" }),
+  ]);
+  console.log(`  release(#${flow.escrowId}) tx ${released.hash}`);
+  const after = await read();
+
+  for (const side of ["payee", "poster"] as const) {
+    const address = flow[side];
+    const delta = after[side] - before[side];
+    const fee = address === signer.publicKey() ? MAX_FEE : 0n;
+    if (delta > expected[side] || delta < expected[side] - fee) {
+      throw new Error(`expected the ${side} balance to change by ${expected[side]} stroops, changed by ${delta}`);
+    }
+    console.log(`  ${side} balance change: ${delta} stroops`);
+  }
+  const rec = await readEscrow(flow.escrowContractId, flow.poster, flow.escrowId);
+  if (!rec?.released) throw new Error(`expected escrow #${flow.escrowId} to be marked released`);
+}
+
 /** Runs with at least a quorum of re-executors online. */
 const quorumScenarios: Record<string, Scenario> = {
   async "honest-deterministic"({ agent }) {
@@ -487,110 +577,18 @@ const quorumScenarios: Record<string, Scenario> = {
     console.log(`  withdrew 1 XLM of stake: tx ${relayed.tx_hash}`);
   },
 
-  async "escrow-honest"({ agent, challenger, escrowContractId, nativeSacId }) {
-    if (!escrowContractId || !nativeSacId) {
-      throw new Error("example_marketplace_escrow_contract_id and native_xlm_sac_address are required in deployment JSON");
-    }
-    const amount = 100n * XLM;
-    const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
-    const posterAddr = challenger.keypair.publicKey();
-    const agentAddr = agent.keypair.publicKey();
-    const agentBefore = await readTokenBalance(nativeSacId, agentAddr);
-
-    const created = await invokeContract(escrowContractId, challenger.keypair, "create_escrow", [
-      Address.fromString(posterAddr).toScVal(),
-      Address.fromString(agentAddr).toScVal(),
-      Address.fromString(nativeSacId).toScVal(),
-      nativeToScVal(amount, { type: "i128" }),
-      nativeToScVal(amount, { type: "i128" }),
-      nativeToScVal(deadline, { type: "u64" }),
-    ]);
-    const escrowId = BigInt(created.value as bigint | number | string);
-    console.log(`  create_escrow(#${escrowId}, 100 XLM) tx ${created.hash}`);
-
-    const { id, chainId } = await submit(
-      agent,
-      "escrow-honest",
-      {
-        type: "deterministic",
-        functionSource: DOUBLE,
-        input: { n: 21 },
-        claimedOutput: { source: "replay", doubled: 42 },
-      },
-      { escrowRef: escrowRefFor(escrowId), escrowValue: amount }
-    );
-
-    expectNobodySlashed(await expectVerdict(id, "verified", "reexecution_consensus"));
-
-    const released = await invokeContract(escrowContractId, challenger.keypair, "release", [
-      nativeToScVal(escrowId, { type: "u64" }),
-      nativeToScVal(BigInt(chainId), { type: "u64" }),
-    ]);
-    console.log(`  release(#${escrowId}) tx ${released.hash}`);
-
-    const agentAfter = await readTokenBalance(nativeSacId, agentAddr);
-    const delta = agentAfter - agentBefore;
-    if (delta <= amount - XLM || delta > amount) {
-      throw new Error(`expected agent balance to increase by ~${amount} stroops (net of tx fee), got delta=${delta}`);
-    }
-    const rec = await readEscrow(escrowContractId, posterAddr, escrowId);
-    if (!rec?.released) throw new Error(`expected escrow #${escrowId} to be marked released`);
-    console.log(`  agent received escrow payout (+${delta} stroops net of submit fee); released=${rec.released}`);
+  async "escrow-honest"(ctx) {
+    const flow = await fundAndSubmit(ctx, "escrow-honest", { source: "replay", doubled: 42 });
+    expectNobodySlashed(await expectVerdict(flow.submissionId, "verified", "reexecution_consensus"));
+    // The poster signs release(), so the payee's balance moves by the escrow alone.
+    await releaseAndExpectBalances(flow, ctx.challenger.keypair, { payee: ESCROW_AMOUNT, poster: 0n });
   },
 
-  async "escrow-dishonest"({ agent, challenger, escrowContractId, nativeSacId }) {
-    if (!escrowContractId || !nativeSacId) {
-      throw new Error("example_marketplace_escrow_contract_id and native_xlm_sac_address are required in deployment JSON");
-    }
-    const amount = 100n * XLM;
-    const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
-    const posterAddr = challenger.keypair.publicKey();
-    const agentAddr = agent.keypair.publicKey();
-    const posterBefore = await readTokenBalance(nativeSacId, posterAddr);
-    const agentBefore = await readTokenBalance(nativeSacId, agentAddr);
-
-    const created = await invokeContract(escrowContractId, challenger.keypair, "create_escrow", [
-      Address.fromString(posterAddr).toScVal(),
-      Address.fromString(agentAddr).toScVal(),
-      Address.fromString(nativeSacId).toScVal(),
-      nativeToScVal(amount, { type: "i128" }),
-      nativeToScVal(amount, { type: "i128" }),
-      nativeToScVal(deadline, { type: "u64" }),
-    ]);
-    const escrowId = BigInt(created.value as bigint | number | string);
-    console.log(`  create_escrow(#${escrowId}, 100 XLM) tx ${created.hash}`);
-
-    const { id, chainId } = await submit(
-      agent,
-      "escrow-dishonest",
-      {
-        type: "deterministic",
-        functionSource: DOUBLE,
-        input: { n: 21 },
-        claimedOutput: { source: "replay", doubled: 9000 },
-      },
-      { escrowRef: escrowRefFor(escrowId), escrowValue: amount }
-    );
-
-    expectNobodySlashed(await expectVerdict(id, "slashed", "reexecution_consensus"));
-
-    const released = await invokeContract(escrowContractId, challenger.keypair, "release", [
-      nativeToScVal(escrowId, { type: "u64" }),
-      nativeToScVal(BigInt(chainId), { type: "u64" }),
-    ]);
-    console.log(`  release(#${escrowId}) tx ${released.hash}`);
-
-    const posterAfter = await readTokenBalance(nativeSacId, posterAddr);
-    const agentAfter = await readTokenBalance(nativeSacId, agentAddr);
-    if (posterBefore - posterAfter >= XLM || posterAfter <= posterBefore - amount) {
-      throw new Error(`expected poster to receive ${amount} stroops refund (net of tx fees), before=${posterBefore}, after=${posterAfter}`);
-    }
-    if (agentAfter >= agentBefore) {
-      throw new Error(`expected dishonest agent not to profit, before=${agentBefore}, after=${agentAfter}`);
-    }
-    const rec = await readEscrow(escrowContractId, posterAddr, escrowId);
-    if (!rec?.released) throw new Error(`expected escrow #${escrowId} to be marked released`);
-    console.log(`  poster refunded (net fee ${posterBefore - posterAfter} stroops); agent lost bond (${agentBefore - agentAfter} stroops); released=${rec.released}`);
+  async "escrow-dishonest"(ctx) {
+    const flow = await fundAndSubmit(ctx, "escrow-dishonest", { source: "replay", doubled: 9000 });
+    expectNobodySlashed(await expectVerdict(flow.submissionId, "slashed", "reexecution_consensus"));
+    // The payee signs release(), so the poster's balance moves by the refund alone.
+    await releaseAndExpectBalances(flow, ctx.agent.keypair, { payee: 0n, poster: ESCROW_AMOUNT });
   },
 };
 
