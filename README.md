@@ -872,12 +872,15 @@ full tally.
 - **False-accept rate** needs a manual audit sample and is reported as `null`.
 - **One backend instance** runs the indexer and keeper; artifacts are on its
   local disk; webhooks are delivered once with no retry.
-- **Containers.** The three images build, and CI starts the full stack from
-  `docker-compose.yml` (`compose-up` job: Postgres, migrations, backend,
-  and dashboard), verifying that migrations complete successfully with exit 0,
-  the backend answers `/health/live` (and database check on `/health`), and the
-  dashboard serves HTTP 200. The full stack with re-executors has also been
-  exercised end-to-end with the smoke test.
+- **Containers.** CI builds the three images, and its `compose-up` job starts
+  Postgres, the migration, the backend and the dashboard from
+  `docker-compose.yml` with throwaway keys against the dev deployment's
+  contract IDs. It fails if the migration does not exit 0, if `/health/live` or
+  the dashboard does not answer, or if `/health` does not report a working
+  database; a testnet outage alone does not fail it. It runs neither the
+  re-executors (the `fleet` profile) nor the smoke test. The full stack with
+  three re-executors has passed the smoke test from these images under podman,
+  with the services started one by one.
 
 ## License
 

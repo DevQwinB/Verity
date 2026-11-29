@@ -110,11 +110,10 @@ tops it up.
 
 ## 3. Start it
 
-> **Note on docker-compose.yml:** The container images build and CI starts
-> the full stack (`compose-up` job: Postgres, migrations, backend, and dashboard),
-> verifying that migrations complete, the backend answers `/health/live` and
-> database checks, and the frontend serves HTTP 200. The full stack with
-> re-executors has also been validated against testnet with the smoke test.
+> **Note on docker-compose.yml:** CI starts Postgres, the migration, the backend
+> and the dashboard from this file and checks their health. It does not run the
+> `fleet` profile below, which has not itself been executed with a compose
+> provider.
 
 ```bash
 docker compose --profile fleet up -d --build
