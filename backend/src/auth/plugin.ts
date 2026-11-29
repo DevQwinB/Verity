@@ -4,7 +4,7 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { z } from "zod";
 import { env } from "../config/env.js";
 import { HttpError } from "../http-error.js";
-import { buildChallenge, issueJwt, verifyChallenge, verifyJwt } from "./sep10.js";
+import { buildChallenge, issueJwt, verifyChallenge, verifyJwt, type AccountLookup } from "./sep10.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -19,7 +19,12 @@ const authRateLimit = {
   config: { rateLimit: { max: env.AUTH_REQUESTS_PER_MINUTE, timeWindow: "1 minute" } },
 };
 
-export async function authPlugin(app: FastifyInstance) {
+export interface AuthPluginOptions {
+  /** Reads the signing account from the ledger; the default asks the Soroban RPC. */
+  accountLookup?: AccountLookup;
+}
+
+export async function authPlugin(app: FastifyInstance, opts: AuthPluginOptions = {}) {
   await app.register(cors, {
     origin: "*",
     methods: ["GET", "POST"],
@@ -47,10 +52,14 @@ export async function authPlugin(app: FastifyInstance) {
   app.post("/auth", authRateLimit, async (req, reply) => {
     const body = z.object({ transaction: z.string().min(1) }).parse(req.body);
     try {
-      const { account } = verifyChallenge(body.transaction);
+      const { account } = await verifyChallenge(body.transaction, opts.accountLookup);
       const token = issueJwt(account);
       return { token };
     } catch (err) {
+      if (err instanceof HttpError) {
+        reply.code(err.statusCode);
+        return { error: err.message };
+      }
       reply.code(400);
       return { error: err instanceof Error ? err.message : "invalid challenge" };
     }
