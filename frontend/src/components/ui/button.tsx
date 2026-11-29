@@ -11,7 +11,7 @@ const variants: Record<Variant, string> = {
   secondary:
     "bg-surface-raised text-text-primary border border-border-strong hover:bg-surface-hover disabled:opacity-40",
   ghost: "text-text-secondary hover:text-text-primary hover:bg-surface-hover disabled:opacity-40",
-  danger: "bg-status-slashed text-white hover:opacity-90 disabled:opacity-40",
+  danger: "bg-danger-fill text-white hover:opacity-90 disabled:opacity-40",
 };
 
 export function buttonClasses(variant: Variant = "primary", className?: string) {
