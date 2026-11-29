@@ -16,6 +16,15 @@ import { dispatchWebhook } from "../modules/webhooks/dispatcher.js";
 import { recordTerminalVerdict } from "../modules/submissions/verdict.js";
 import { isTransientError } from "./transient.js";
 
+/** The chain calls the indexer makes, gathered so the database-backed tests
+ * can run the handlers without an RPC. */
+export const indexerChain = {
+  readSubmission: (chainSubmissionId: string) => readSubmission(chainSubmissionId),
+  reexecutorInfo: async (reexecutor: string) =>
+    (await escrowGateAsKeeper.reexecutor_info({ reexecutor })).result,
+  finalizeOnChain: (chainSubmissionId: string) => finalizeOnChain(chainSubmissionId),
+};
+
 const CONTRACT_ID = env.ESCROW_GATE_CONTRACT_ID;
 
 const PAGE_SIZE = 100;
@@ -154,7 +163,7 @@ export function buildChallengeExpiredPatch(params: { closedAt: Date }) {
 /** Idempotent by construction: every handler upserts on a unique key derived
  * from on-chain identity (chain_submission_id, (submission,reexecutor) pair,
  * etc.), so replaying the same event twice (e.g. after a restart) is safe. */
-async function handleEvent(
+export async function handleEvent(
   topic: unknown[],
   value: unknown,
   ledger: number,
@@ -263,7 +272,7 @@ async function handleEvent(
         // consensus; mirror the account from the contract and record it,
         // or settlement never releases that account's stake lock. An RPC
         // failure here propagates so the event is retried, not consumed.
-        const info = (await escrowGateAsKeeper.reexecutor_info({ reexecutor: v.reexecutor })).result;
+        const info = await indexerChain.reexecutorInfo(v.reexecutor);
         if (!info) {
           console.warn(
             `[indexer] replay_attested by ${v.reexecutor} (tx ${txHash}) ignored: the contract knows no such re-executor`
@@ -444,7 +453,11 @@ async function handleEvent(
         .select(["id"])
         .where("chain_submission_id", "=", chainSubmissionId)
         .executeTakeFirst();
-      if (sub) await recordTerminalVerdict(sub.id, fromChainVerdict(v.verdict), txHash, closedAt);
+      if (sub) {
+        await recordTerminalVerdict(sub.id, fromChainVerdict(v.verdict), txHash, closedAt, {
+          readSubmission: indexerChain.readSubmission,
+        });
+      }
       break;
     }
 
@@ -471,7 +484,7 @@ async function handleEvent(
         // Read the stake before writing anything. No database connection is
         // held open across a network call, and if this throws nothing has been
         // written yet, so the retry of this event starts from scratch.
-        const info = await escrowGateAsKeeper.reexecutor_info({ reexecutor: v.reexecutor });
+        const info = await indexerChain.reexecutorInfo(v.reexecutor);
 
         // All or nothing: a failure after the insert must roll the insert back,
         // or the retry would find the row, skip the update, and slashed_count
@@ -507,8 +520,8 @@ async function handleEvent(
               slashed_count: sql<number>`slashed_count + 1`,
               // Without a fresh read, leave the stored stake alone rather than
               // rewriting it from the stale row.
-              ...(info.result
-                ? { stake_amount: info.result.stake_amount.toString(), active: info.result.active }
+              ...(info
+                ? { stake_amount: info.stake_amount.toString(), active: info.active }
                 : {}),
             })
             .where("id", "=", rex.id)
@@ -539,7 +552,7 @@ export async function adoptSubmission(
   txHash: string,
   escrowValue?: bigint
 ): Promise<void> {
-  const sub = await readSubmission(chainSubmissionId);
+  const sub = await indexerChain.readSubmission(chainSubmissionId);
   await db
     .updateTable("submission")
     .set({
@@ -578,11 +591,13 @@ export async function maybeEarlyFinalize(submissionRowId: string, chainSubmissio
     .where("id", "=", submissionRowId)
     .executeTakeFirst();
   if (!sub || sub.status !== "pending") return;
-  const record = await readSubmission(chainSubmissionId);
+  const record = await indexerChain.readSubmission(chainSubmissionId);
   if (!record || record.finalized || !consensusOutcome(record)) return;
 
-  const { status, txHash } = await finalizeOnChain(chainSubmissionId);
-  await recordTerminalVerdict(submissionRowId, status, txHash);
+  const { status, txHash } = await indexerChain.finalizeOnChain(chainSubmissionId);
+  await recordTerminalVerdict(submissionRowId, status, txHash, undefined, {
+    readSubmission: indexerChain.readSubmission,
+  });
 }
 
 /** Consecutive deterministic failures on the same event, so one permanently
