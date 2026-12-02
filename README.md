@@ -309,6 +309,8 @@ call it was built for.
 |---|---|---|
 | `GET /auth?account=G…` | — | SEP-10 challenge: `{ transaction, network_passphrase }` |
 | `POST /auth` | — | signed challenge in, `{ token }` out (400 `{ error }` on failure) |
+| `GET /auth/contract?account=C…` | — | SEP-45 challenge for smart-wallet (`C…`) agents: `{ challenge, payload, network_passphrase }` |
+| `POST /auth/contract` | — | `{ payload, authorization_entry }` in, `{ token }` out (verifies `__check_auth` via RPC) |
 | `GET /health`, `/health/live` | — | readiness (DB, RPC, indexer) / liveness |
 | `GET /v1/config` | — | the contract's live rules |
 | `POST /v1/artifacts` | Bearer | upload a content-addressed artifact |
@@ -339,7 +341,14 @@ call it was built for.
 
 `GET /auth?account=G…` returns a SEP-10 challenge transaction (valid for
 300 seconds) plus `network_passphrase`; sign it and `POST /auth` with
-`{ transaction }` to get `{ token }`. Send `Authorization: Bearer <token>`
+`{ transaction }` to get `{ token }`. For smart-wallet / contract accounts
+(`C…`), `GET /auth/contract?account=C…` returns a server-signed SEP-45
+challenge `{ challenge, payload, network_passphrase }`; sign a
+`SorobanAuthorizationEntry` for the contract and `POST /auth/contract` with
+`{ payload, authorization_entry }` to get `{ token }`. When a `C…` agent calls
+`POST /v1/submissions`, include `fee_payer` (a funded `G…` sponsor address) so
+the transaction source can pay fees while the `SorobanAuthorizationEntry`
+authorizes the `C…` agent. Send `Authorization: Bearer <token>`
 on the routes marked above. The JWT lasts **1 hour** and carries the account
 as `sub`; a missing header is 401 `{ "error": "missing bearer token" }` and a
 bad or expired token 401 `{ "error": "invalid or expired token" }`.

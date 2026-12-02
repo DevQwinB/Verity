@@ -11,6 +11,7 @@ import {
   Operation,
   StrKey,
   TransactionBuilder,
+  xdr,
 } from "@stellar/stellar-sdk";
 
 const GATE = StrKey.encodeContract(Buffer.alloc(32, 1));
@@ -432,5 +433,142 @@ describe("assertGateCall", () => {
     });
     assert.equal(res.fn, "challenge");
     assert.equal(res.args[1], 42n);
+  });
+
+  it("accepts submit authorized by a contract account and paid by a different G-account", () => {
+    const contractAgent = StrKey.encodeContract(Buffer.alloc(32, 9));
+    const callArgs = [new Address(contractAgent).toScVal(), nativeToScVal(1n, { type: "u64" })];
+    const authEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+        new xdr.SorobanAddressCredentials({
+          address: Address.fromString(contractAgent).toScAddress(),
+          nonce: 1n,
+          signatureExpirationLedger: 1000000,
+          signature: xdr.ScVal.scvVoid(),
+        })
+      ),
+      rootInvocation: new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(GATE).toScAddress(),
+            functionName: "submit",
+            args: callArgs,
+          })
+        ),
+        subInvocations: [],
+      }),
+    });
+    const tx = buildTx(otherAccount, [
+      Operation.invokeHostFunction({
+        func: xdr.HostFunction.hostFunctionTypeInvokeContract(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(GATE).toScAddress(),
+            functionName: "submit",
+            args: callArgs,
+          })
+        ),
+        auth: [authEntry],
+      }),
+    ]);
+    const res = assertGateCall(tx.toXDR(), {
+      account: contractAgent,
+      fns: ["submit"],
+    });
+    assert.equal(res.fn, "submit");
+    assert.equal(res.source, otherAccount.publicKey());
+  });
+
+  it("rejects contract-account call when auth entry is for another address", () => {
+    const contractAgent = StrKey.encodeContract(Buffer.alloc(32, 9));
+    const forgedAgent = StrKey.encodeContract(Buffer.alloc(32, 8));
+    const callArgs = [new Address(contractAgent).toScVal()];
+    const authEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+        new xdr.SorobanAddressCredentials({
+          address: Address.fromString(forgedAgent).toScAddress(),
+          nonce: 1n,
+          signatureExpirationLedger: 1000000,
+          signature: xdr.ScVal.scvVoid(),
+        })
+      ),
+      rootInvocation: new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(GATE).toScAddress(),
+            functionName: "submit",
+            args: callArgs,
+          })
+        ),
+        subInvocations: [],
+      }),
+    });
+    const tx = buildTx(otherAccount, [
+      Operation.invokeHostFunction({
+        func: xdr.HostFunction.hostFunctionTypeInvokeContract(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(GATE).toScAddress(),
+            functionName: "submit",
+            args: callArgs,
+          })
+        ),
+        auth: [authEntry],
+      }),
+    ]);
+    expectHttpError(
+      () =>
+        assertGateCall(tx.toXDR(), {
+          account: contractAgent,
+          fns: ["submit"],
+        }),
+      403,
+      `transaction missing valid SorobanAuthorizationEntry for ${contractAgent}`
+    );
+  });
+
+  it("rejects contract-account call when auth entry rootInvocation does not match the relayed call", () => {
+    const contractAgent = StrKey.encodeContract(Buffer.alloc(32, 9));
+    const callArgs = [new Address(contractAgent).toScVal(), nativeToScVal(1n, { type: "u64" })];
+    const mismatchedArgs = [new Address(contractAgent).toScVal(), nativeToScVal(999n, { type: "u64" })];
+    const authEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+        new xdr.SorobanAddressCredentials({
+          address: Address.fromString(contractAgent).toScAddress(),
+          nonce: 1n,
+          signatureExpirationLedger: 1000000,
+          signature: xdr.ScVal.scvVoid(),
+        })
+      ),
+      rootInvocation: new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(GATE).toScAddress(),
+            functionName: "submit",
+            args: mismatchedArgs,
+          })
+        ),
+        subInvocations: [],
+      }),
+    });
+    const tx = buildTx(otherAccount, [
+      Operation.invokeHostFunction({
+        func: xdr.HostFunction.hostFunctionTypeInvokeContract(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(GATE).toScAddress(),
+            functionName: "submit",
+            args: callArgs,
+          })
+        ),
+        auth: [authEntry],
+      }),
+    ]);
+    expectHttpError(
+      () =>
+        assertGateCall(tx.toXDR(), {
+          account: contractAgent,
+          fns: ["submit"],
+        }),
+      403,
+      `transaction missing valid SorobanAuthorizationEntry for ${contractAgent}`
+    );
   });
 });

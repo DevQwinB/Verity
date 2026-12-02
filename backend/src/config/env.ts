@@ -89,3 +89,6 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+
+/** Public URL of this deployment's SEP-10 endpoint, used as the JWT issuer. */
+export const webAuthEndpoint = `${env.PUBLIC_SCHEME}://${env.WEB_AUTH_DOMAIN}/auth`;

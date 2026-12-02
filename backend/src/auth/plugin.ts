@@ -68,10 +68,14 @@ export async function authPlugin(app: FastifyInstance) {
       })
       .parse(req.body);
     try {
-      const { account } = verifySep45Challenge(body.payload, body.authorization_entry);
+      const { account } = await verifySep45Challenge(body.payload, body.authorization_entry);
       const token = issueContractJwt(account);
       return { token };
     } catch (err) {
+      if (err instanceof HttpError) {
+        reply.code(err.statusCode);
+        return { error: err.message };
+      }
       reply.code(400);
       return { error: err instanceof Error ? err.message : "invalid contract authorization" };
     }

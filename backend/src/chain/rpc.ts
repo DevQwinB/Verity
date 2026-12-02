@@ -75,14 +75,73 @@ export function assertGateCall(
 
     const tx = TransactionBuilder.fromXDR(signedXdr, env.NETWORK_PASSPHRASE);
     if (!(tx instanceof FeeBumpTransaction) && tx.operations[0]?.type === "invokeHostFunction") {
-      const authEntries = (tx.operations[0].auth ?? []) as unknown as Array<{ credentials: { type?: string; address?: { address: unknown } } }>;
+      const op = tx.operations[0];
+      const invoke = op.func.type === "hostFunctionTypeInvokeContract" ? op.func.invokeContract : null;
+      const authEntries = (op.auth ?? []) as unknown[];
       const hasValidAuth = authEntries.some((entry) => {
-        const creds = entry.credentials;
-        if (creds?.type === "sorobanCredentialsAddress" && creds.address?.address) {
-          const addr = Address.fromScAddress(creds.address.address as any).toString();
-          return addr === expected.account;
+        const e = entry as {
+          credentials?: (() => unknown) | unknown;
+          rootInvocation?: (() => unknown) | unknown;
+        };
+        const creds = (typeof e.credentials === "function" ? e.credentials() : e.credentials) as
+          | {
+              switch?: () => { name?: string };
+              type?: string;
+              address?: (() => { address?: (() => unknown) | unknown }) | { address?: (() => unknown) | unknown };
+            }
+          | undefined;
+        const credType = typeof creds?.switch === "function" ? creds.switch()?.name : creds?.type;
+        if (credType !== "sorobanCredentialsAddress") return false;
+
+        const addrCreds = typeof creds?.address === "function" ? creds.address() : creds?.address;
+        const scAddr = typeof addrCreds?.address === "function" ? addrCreds.address() : addrCreds?.address;
+        if (!scAddr || Address.fromScAddress(scAddr as never).toString() !== expected.account) {
+          return false;
         }
-        return false;
+
+        // Bind the auth entry's rootInvocation to the exact contract call being relayed.
+        if (!invoke) return false;
+        const rootInv = (typeof e.rootInvocation === "function" ? e.rootInvocation() : e.rootInvocation) as
+          | {
+              function?: (() => unknown) | unknown;
+            }
+          | undefined;
+        const fnObj = (typeof rootInv?.function === "function" ? rootInv.function() : rootInv?.function) as
+          | {
+              switch?: () => { name?: string };
+              type?: string;
+              contractFn?: (() => unknown) | unknown;
+            }
+          | undefined;
+        const fnType = typeof fnObj?.switch === "function" ? fnObj.switch()?.name : fnObj?.type;
+        if (fnType !== "sorobanAuthorizedFunctionTypeContractFn") return false;
+
+        const contractFn = (typeof fnObj?.contractFn === "function" ? fnObj.contractFn() : fnObj?.contractFn) as
+          | {
+              contractAddress?: (() => unknown) | unknown;
+              functionName?: (() => { toString(): string }) | { toString(): string };
+              args?: (() => { toXDR(fmt: string): string }[]) | { toXDR(fmt: string): string }[];
+            }
+          | undefined;
+        if (!contractFn) return false;
+
+        const invContract =
+          typeof contractFn.contractAddress === "function"
+            ? contractFn.contractAddress()
+            : contractFn.contractAddress;
+        if (!invContract || Address.fromScAddress(invContract as never).toString() !== env.ESCROW_GATE_CONTRACT_ID) {
+          return false;
+        }
+
+        const invFnName =
+          typeof contractFn.functionName === "function"
+            ? contractFn.functionName().toString()
+            : contractFn.functionName?.toString();
+        if (invFnName !== call.fn) return false;
+
+        const invArgs = typeof contractFn.args === "function" ? contractFn.args() : contractFn.args ?? [];
+        if (invArgs.length !== invoke.args.length) return false;
+        return invArgs.every((arg, i) => arg.toXDR("base64") === invoke.args[i].toXDR("base64"));
       });
 
       if (!hasValidAuth) {

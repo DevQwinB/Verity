@@ -1,11 +1,12 @@
 import type { FastifyInstance } from "fastify";
+import { StrKey } from "@stellar/stellar-sdk";
 import { z } from "zod";
 import { requireAuth } from "../../auth/plugin.js";
 import { db } from "../../db.js";
 import { escrowGateFor } from "../../chain/clients.js";
 import { minChallengerBond, readSubmission } from "../../chain/actions.js";
 import { env } from "../../config/env.js";
-import { parseGateCall, relaySignedXdr, server } from "../../chain/rpc.js";
+import { assertGateCall, parseGateCall, relaySignedXdr, server } from "../../chain/rpc.js";
 import { bufFromHex, sha256Bytes, toChainTaskType } from "../../chain/mappers.js";
 import { canonicalJson } from "../../chain/canonical.js";
 import { HttpError } from "../../http-error.js";
@@ -131,7 +132,16 @@ export async function submissionsRoutes(app: FastifyInstance) {
     // Build (and simulate) first: a submission the contract would reject —
     // bond too low, insufficient balance — fails here with the contract's own
     // error and never leaves an orphan row behind.
-    const client = escrowGateFor(agent);
+    const feePayerRaw = (req.body as { fee_payer?: unknown } | undefined)?.fee_payer;
+    let txSource = agent;
+    if (StrKey.isValidContract(agent)) {
+      if (typeof feePayerRaw !== "string" || !StrKey.isValidEd25519PublicKey(feePayerRaw)) {
+        reply.code(400);
+        return { error: "contract-account agents must provide a valid G... fee_payer to sponsor transaction fees" };
+      }
+      txSource = feePayerRaw;
+    }
+    const client = escrowGateFor(txSource);
     const assembled = await client.submit({
       agent,
       escrow_ref: sha256Bytes(body.escrow_ref),
@@ -245,6 +255,12 @@ export async function submissionsRoutes(app: FastifyInstance) {
     if (parseGateCall(body.signed_transaction_xdr).hash !== draft.chain_tx_hash) {
       reply.code(400);
       return { error: "signed transaction is not the one built for this submission" };
+    }
+    if (StrKey.isValidContract(req.stellarAccount!)) {
+      assertGateCall(body.signed_transaction_xdr, {
+        account: req.stellarAccount!,
+        fns: ["submit"],
+      });
     }
     await db.updateTable("submission").set({ relay_started_at: new Date() }).where("id", "=", draft.id).execute();
     let relayed: Awaited<ReturnType<typeof relaySignedXdr>>;

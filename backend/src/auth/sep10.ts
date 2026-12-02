@@ -1,6 +1,6 @@
-import { Keypair, WebAuth } from "@stellar/stellar-sdk";
+import { Keypair, StrKey, WebAuth } from "@stellar/stellar-sdk";
 import jwt from "jsonwebtoken";
-import { env } from "../config/env.js";
+import { env, webAuthEndpoint } from "../config/env.js";
 import { keeperKeypair } from "../chain/keeper.js";
 
 /** Verity's own SEP-10 signing key. Signing a WebAuth challenge grants no
@@ -54,9 +54,24 @@ export function verifyChallenge(signedChallengeXdr: string): { account: string }
 }
 
 export function issueJwt(account: string): string {
-  return jwt.sign({ sub: account }, env.JWT_SECRET, { expiresIn: "1h" });
+  return jwt.sign({ sub: account }, env.JWT_SECRET, {
+    algorithm: "HS256",
+    issuer: webAuthEndpoint,
+    expiresIn: "1h",
+  });
 }
 
 export function verifyJwt(token: string): { sub: string } {
-  return jwt.verify(token, env.JWT_SECRET) as { sub: string };
+  const payload = jwt.verify(token, env.JWT_SECRET, {
+    algorithms: ["HS256"],
+    issuer: webAuthEndpoint,
+  });
+  if (typeof payload !== "object") {
+    throw new Error("JWT payload is not an object");
+  }
+  const { sub } = payload;
+  if (typeof sub !== "string" || (!StrKey.isValidEd25519PublicKey(sub) && !StrKey.isValidContract(sub))) {
+    throw new Error("JWT subject is not a Stellar account");
+  }
+  return payload as { sub: string; iat?: number; exp?: number };
 }
