@@ -110,7 +110,7 @@ jobs:
 
       - name: Upload execution logs
         if: always() && steps.audit.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-smoke-logs-${{ github.run_id }}
           path: |
