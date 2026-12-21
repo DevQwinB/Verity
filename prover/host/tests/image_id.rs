@@ -3,7 +3,6 @@
 //! `image_id_matches_execute` runs the zkVM executor, so it needs the RISC Zero
 //! toolchain installed (`rzup install`).
 
-use std::io::Write;
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_verity-prover");
@@ -16,7 +15,10 @@ fn image_id_prints_one_64_char_lowercase_hex_line() {
         .expect("run image-id");
 
     assert!(out.status.success(), "image-id should exit 0");
-    assert!(out.stderr.is_empty(), "image-id should print nothing to stderr");
+    assert!(
+        out.stderr.is_empty(),
+        "image-id should print nothing to stderr"
+    );
 
     let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
     let lines: Vec<&str> = stdout.lines().collect();
@@ -32,11 +34,11 @@ fn image_id_prints_one_64_char_lowercase_hex_line() {
 
 #[test]
 fn image_id_matches_execute() {
-    let mut file = tempfile::NamedTempFile::new().expect("temp file");
-    file.write_all(b"verity image-id vs execute").expect("write temp");
-
     let id = {
-        let out = Command::new(BIN).arg("image-id").output().expect("run image-id");
+        let out = Command::new(BIN)
+            .arg("image-id")
+            .output()
+            .expect("run image-id");
         assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     };
@@ -44,7 +46,10 @@ fn image_id_matches_execute() {
     let out = Command::new(BIN)
         .arg("execute")
         .arg("--input")
-        .arg(file.path())
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/calm_market.json"
+        ))
         .output()
         .expect("run execute");
     assert!(

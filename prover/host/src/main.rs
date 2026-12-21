@@ -4,7 +4,10 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use risc0_zkvm::{default_executor, ExecutorEnv};
-use verity_prover_core::image_id_hex;
+use verity_prover_core::canonical::{canonical_output_json, output_hash};
+use verity_prover_core::journal::decode_journal;
+use verity_prover_core::valuation::{parse_input, value};
+use verity_prover_core::{image_id_hex, sha256};
 use verity_prover_methods::{VALUATION_ELF, VALUATION_ID};
 
 /// Verity RISC Zero prover CLI.
@@ -18,7 +21,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Execute the guest on an input file (no proof) and print one JSON object:
-    /// {"image_id": "<hex>", "journal": "<hex>", "cycles": <n>}.
+    /// {"image_id": "<hex>", "journal": "<hex>", "cycles": <n>,
+    /// "input_hash": "<hex>", "output_hash": "<hex>", "output": "<canonical JSON>"}.
     Execute {
         /// Path to the input artifact; its raw bytes are fed to the guest.
         #[arg(long)]
@@ -66,12 +70,24 @@ fn run_execute(input: PathBuf) -> anyhow::Result<()> {
     let session = default_executor().execute(env, VALUATION_ELF)?;
     let cycles = session.cycles();
     let journal = session.journal.bytes;
+    let decoded = decode_journal(&journal)?;
 
-    let output = serde_json::json!({
+    // The journal carries only hashes, so the readable output is recomputed here
+    // with the same core code. Never print it next to a journal it does not match.
+    let output = value(&parse_input(&bytes)?);
+    anyhow::ensure!(
+        decoded.input_hash == sha256(&bytes) && decoded.output_hash == output_hash(&output),
+        "the guest's journal does not match the native valuation"
+    );
+
+    let printed = serde_json::json!({
         "image_id": image_id_hex(VALUATION_ID),
         "journal": hex::encode(&journal),
         "cycles": cycles,
+        "input_hash": hex::encode(decoded.input_hash),
+        "output_hash": hex::encode(decoded.output_hash),
+        "output": canonical_output_json(&output),
     });
-    println!("{output}");
+    println!("{printed}");
     Ok(())
 }
