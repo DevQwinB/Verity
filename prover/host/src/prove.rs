@@ -1,6 +1,7 @@
 //! `verity-prover prove`: a Groth16 proof of the valuation guest, written as a
 //! self-describing file (issue #526).
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,8 @@ use verity_prover_methods::{VALUATION_ELF, VALUATION_ID};
 #[derive(Serialize)]
 struct ProofFile {
     format: &'static str,
+    /// Whether the receipt is fake, made by RISC Zero's dev mode. It proves nothing.
+    dev_mode: bool,
     image_id: String,
     journal: String,
     journal_sha256: String,
@@ -39,10 +42,16 @@ struct Timings {
     wrap: u64,
 }
 
-pub fn run(input: &Path, out: &Path) -> Result<()> {
+pub fn run(input: &Path, out: &Path, allow_dev_mode: bool) -> Result<()> {
+    ensure!(
+        allow_dev_mode || !dev_mode_requested(std::env::var_os("RISC0_DEV_MODE").as_deref()),
+        "RISC0_DEV_MODE is set: refusing to write a fake proof (pass --allow-dev-mode for tests)"
+    );
+
     let bytes = crate::read_input(input)?;
     let succinct = ProverOpts::succinct();
     let groth16 = ProverOpts::groth16();
+    // What RISC Zero will actually do, so the label in the file is always true.
     let dev_mode = groth16.dev_mode();
 
     // Proving takes minutes and the wrap comes last, so find out now whether it
@@ -109,6 +118,7 @@ fn proof_file(
 
     Ok(ProofFile {
         format: "verity.proof.v1",
+        dev_mode,
         image_id: image_id_hex(VALUATION_ID),
         journal: hex::encode(journal),
         journal_sha256: hex::encode(sha256(journal)),
@@ -119,6 +129,13 @@ fn proof_file(
         risc0_version: risc0_zkvm::VERSION,
         timings_ms,
     })
+}
+
+/// Whether `RISC0_DEV_MODE` looks like a request for dev mode. RISC Zero turns it
+/// on only for `1`, `true` and `yes`; anything else that is not clearly "off" is
+/// refused too, since whoever set it may expect a fake proof.
+fn dev_mode_requested(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -193,6 +210,16 @@ fn write_atomic(out: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prove_treats_any_value_but_off_as_dev_mode() {
+        for off in [None, Some(""), Some("0"), Some("false"), Some("FALSE")] {
+            assert!(!dev_mode_requested(off.map(OsStr::new)), "{off:?}");
+        }
+        for on in ["1", "true", "TRUE", "yes", "on", "2", " "] {
+            assert!(dev_mode_requested(Some(OsStr::new(on))), "{on:?}");
+        }
+    }
 
     #[test]
     fn prove_needs_x86_64_and_a_working_docker() {

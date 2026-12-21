@@ -41,6 +41,10 @@ enum Command {
         /// Where to write the proof (JSON, format verity.proof.v1).
         #[arg(long)]
         out: PathBuf,
+        /// For tests: accept RISC0_DEV_MODE and write a fake proof, labelled
+        /// "dev_mode": true.
+        #[arg(long)]
+        allow_dev_mode: bool,
     },
     /// Print the 64-character lowercase hex image ID of the embedded guest, and
     /// nothing else.
@@ -52,7 +56,11 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::ImageId => run_image_id(),
         Command::Execute { input } => run_execute(&input),
-        Command::Prove { input, out } => prove::run(&input, &out),
+        Command::Prove {
+            input,
+            out,
+            allow_dev_mode,
+        } => prove::run(&input, &out, allow_dev_mode),
     };
 
     match result {
