@@ -13,6 +13,11 @@ use core::fmt;
 pub const JOURNAL_VERSION: u32 = 1;
 pub const JOURNAL_LEN: usize = 68;
 
+/// The `output_hash` of an input that yields no output. EscrowGate refuses it as
+/// a claim at submit, so it always differs from what the agent claimed. Same
+/// value as `NO_OUTPUT_HASH` in `reexecutor-agent/src/vote.ts`.
+pub const NO_OUTPUT_HASH: [u8; 32] = [0; 32];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Journal {
     pub input_hash: [u8; 32],

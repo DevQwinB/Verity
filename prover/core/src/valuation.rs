@@ -11,8 +11,15 @@ use core::marker::PhantomData;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 
+use crate::canonical::output_hash;
+use crate::journal::{encode_journal, JOURNAL_LEN, NO_OUTPUT_HASH};
+use crate::sha256;
+
 pub const INPUT_SCHEMA: &str = "verity.valuation.v1";
 pub const OUTPUT_SCHEMA: &str = "verity.valuation.v1.result";
+/// Largest input that is parsed; the default of the backend's
+/// `ARTIFACT_MAX_BYTES`. It bounds how long a proof can take.
+pub const MAX_INPUT_BYTES: usize = 262_144;
 pub const MAX_TRADES: usize = 2000;
 pub const MAX_BPS: u64 = 10_000;
 const MAX_AMOUNT_DIGITS: usize = 20;
@@ -68,6 +75,8 @@ pub struct ValuationOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputError {
+    /// More than [`MAX_INPUT_BYTES`]; carries the size. Not parsed.
+    TooLarge(usize),
     /// Not JSON.
     Json(String),
     /// JSON of the wrong shape: an unknown, missing or repeated field, or a
@@ -90,6 +99,7 @@ pub enum InputError {
 impl fmt::Display for InputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TooLarge(n) => write!(f, "input is {n} bytes, at most {MAX_INPUT_BYTES} allowed"),
             Self::Json(e) => write!(f, "input is not valid JSON: {e}"),
             Self::Shape(e) => write!(f, "input does not match the schema: {e}"),
             Self::Schema => write!(f, "schema must be {INPUT_SCHEMA:?}"),
@@ -160,8 +170,24 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
+/// The whole provable task: the journal for `bytes`, and the output or the reason
+/// there is none. The guest commits the journal; the host runs the same function
+/// to explain it.
+///
+/// Never panics. A guest that panics yields no proof, so an agent could otherwise
+/// submit an input that crashes it, claim any output and leave a challenger with
+/// nothing to prove. `input_hash` always covers every byte as received.
+pub fn evaluate(bytes: &[u8]) -> ([u8; JOURNAL_LEN], Result<ValuationOutput, InputError>) {
+    let result = parse_input(bytes).map(|input| value(&input));
+    let output_hash = result.as_ref().map_or(NO_OUTPUT_HASH, output_hash);
+    (encode_journal(sha256(bytes), output_hash), result)
+}
+
 /// Parses and validates the raw input artifact bytes. Never panics.
 pub fn parse_input(bytes: &[u8]) -> Result<ValuationInput, InputError> {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(InputError::TooLarge(bytes.len()));
+    }
     let Object(raw): Object<RawInput> = serde_json::from_slice(bytes).map_err(|e| {
         if e.is_data() {
             InputError::Shape(e.to_string())
@@ -435,6 +461,55 @@ mod tests {
             out.eligible_volume,
             u128::from(u64::MAX) * MAX_TRADES as u128
         );
+    }
+
+    #[test]
+    fn valuation_input_size_limit_is_inclusive() {
+        let mut bytes = input(calm()).to_string().into_bytes();
+        bytes.resize(MAX_INPUT_BYTES, b' ');
+        assert!(evaluate(&bytes).1.is_ok());
+
+        bytes.push(b' ');
+        let (journal, result) = evaluate(&bytes);
+        assert_eq!(result, Err(InputError::TooLarge(MAX_INPUT_BYTES + 1)));
+        assert_eq!(journal, encode_journal(sha256(&bytes), NO_OUTPUT_HASH));
+    }
+
+    /// Damages a valid input many ways. Reaching the end is the point: nothing may
+    /// panic, and a zero hash must mean exactly "no output".
+    #[test]
+    fn valuation_never_panics_on_damaged_input() {
+        let valid = input(calm()).to_string().into_bytes();
+        let mut state = 1u64;
+        let mut random = |bound: usize| {
+            // xorshift64: deterministic, so a failure can be reproduced.
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        let interesting = b"\"\\{}[],:-+.019eE \n\0\x80\xff";
+        let mut rejected = 0;
+        for _ in 0..20_000 {
+            let mut bytes = valid.clone();
+            for _ in 0..=random(3) {
+                let at = random(bytes.len());
+                match random(4) {
+                    0 => bytes[at] = interesting[random(interesting.len())],
+                    1 => bytes.insert(at, interesting[random(interesting.len())]),
+                    2 => bytes.truncate(at + 1),
+                    _ => drop(bytes.remove(at)),
+                }
+                if bytes.is_empty() {
+                    break;
+                }
+            }
+            let (journal, result) = evaluate(&bytes);
+            assert_eq!(journal[4..36], sha256(&bytes));
+            assert_eq!(journal[36..] == NO_OUTPUT_HASH, result.is_err());
+            rejected += usize::from(result.is_err());
+        }
+        assert!(rejected > 1_000 && rejected < 20_000, "{rejected} rejected");
     }
 
     #[test]
