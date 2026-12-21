@@ -8,6 +8,7 @@
 
 mod events;
 mod storage;
+mod verifier;
 
 use events::{
     AdminChanged, AdminProposed, AttestationLockReleased, BondSettled, ChallengeExpired,
