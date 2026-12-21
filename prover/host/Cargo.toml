@@ -13,7 +13,10 @@ verity-prover-core = { workspace = true }
 verity-prover-methods = { workspace = true }
 risc0-zkvm = { workspace = true, features = ["client"] }
 clap = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+base64 = { workspace = true }
+bincode = { workspace = true }
 anyhow = { workspace = true }
 hex = { workspace = true }
 
