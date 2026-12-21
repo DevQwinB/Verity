@@ -282,9 +282,13 @@ fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(i128, i128, i128), Error> 
 /// "matched" voters were wrong (the submission was slashed), `Some(false)`
 /// the "mismatch" voters. `None` whenever no bonded consensus established the
 /// verdict — a window that merely elapsed proves nobody wrong, so nobody is
-/// slashable for it.
+/// slashable for it. Also accepts `ResolutionMethod::ZkProof`: `Verified`
+/// means the mismatch voters were wrong, and `Slashed` means the match voters
+/// were wrong.
 fn wrong_vote(sub: &SubmissionRecord) -> Option<bool> {
-    if !sub.finalized || sub.resolution_method != ResolutionMethod::ReexecutionConsensus {
+    if !sub.finalized
+        || !matches!(sub.resolution_method, ResolutionMethod::ReexecutionConsensus | ResolutionMethod::ZkProof)
+    {
         return None;
     }
     match sub.verdict {
@@ -975,12 +979,12 @@ impl EscrowGate {
     /// Permissionless, and the caller chooses nothing: every check derives
     /// from already-committed on-chain state, and the amount is the
     /// cfg_reexecutor_slash_bps share snapshotted at submit() time. The
-    /// submission must have been finalized by a bonded consensus — a verdict
-    /// that merely defaulted when the window elapsed proves nobody wrong — and
-    /// the target's own recorded vote (stored at attest_replay time) must be
-    /// on the side that consensus proved wrong. There is no branch here, or
-    /// anywhere in this contract, where the admin's address changes the
-    /// outcome (invariant 2).
+    /// submission must have been finalized by ReexecutionConsensus or by a
+    /// ZkProof verdict — a verdict that merely defaulted when the window
+    /// elapsed proves nobody wrong — and the target's own recorded vote
+    /// (stored at attest_replay time) must be on the side that the settlement
+    /// proved wrong. There is no branch here, or anywhere in this contract,
+    /// where the admin's address changes the outcome (invariant 2).
     ///
     /// release_attestation_lock() applies the same slash on its own, so this
     /// entrypoint is never required — it only lets anyone slash sooner.
