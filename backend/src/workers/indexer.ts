@@ -223,7 +223,7 @@ export async function handleEvent(
           .values({
             stellar_account: account,
             stake_amount: v.stake_amount.toString(),
-            stake_asset: "native",
+            stake_asset: env.BOND_ASSET_CONTRACT_ID,
             active: v.active,
           })
           .execute();
@@ -285,7 +285,7 @@ export async function handleEvent(
           .values({
             stellar_account: v.reexecutor,
             stake_amount: info.stake_amount.toString(),
-            stake_asset: "native",
+            stake_asset: env.BOND_ASSET_CONTRACT_ID,
             active: info.active,
             approved: info.approved,
           })
