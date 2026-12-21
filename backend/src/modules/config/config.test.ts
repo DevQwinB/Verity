@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { env } from "../../config/env.js";
 
 const keeper = Keypair.random();
 const attestor = Keypair.random();
@@ -54,6 +55,10 @@ test("/v1/config returns attestation_signing_key matching configured attestor", 
   const data = res.json();
   assert.equal(data.attestation_signing_key, attestor.publicKey());
   assert.equal(data.attestation_signing_key, attestationSigningKey);
+  assert.equal(typeof data.bond_asset, "object");
+  assert.equal(data.bond_asset.contract_id, env.BOND_ASSET_CONTRACT_ID);
+  assert.equal(data.bond_asset.symbol, "native");
+  assert.equal(data.bond_asset.decimals, 7);
 });
 
 test("stellar.toml includes VERITY_ATTESTATION_SIGNING_KEY", async () => {
