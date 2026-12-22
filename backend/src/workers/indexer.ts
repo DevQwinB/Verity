@@ -12,6 +12,7 @@ import {
   escalateToFullReplay,
 } from "../modules/reexecutors/assignment.js";
 import { escrowGateAsKeeper } from "../chain/clients.js";
+import { invalidateGateConfig } from "../chain/config.js";
 import { consensusOutcome, finalizeOnChain, minChallengerBond, readSubmission } from "../chain/actions.js";
 import { recordOpenedChallenge } from "../modules/submissions/challenge.js";
 import { recordTerminalVerdict } from "../modules/submissions/verdict.js";
@@ -444,8 +445,12 @@ export async function handleEvent(
       break;
     }
 
-    // Published for integrators; nothing in the database mirrors them yet.
     case "config_updated":
+      // Nothing in the database mirrors it; only the cached copy goes stale.
+      invalidateGateConfig();
+      break;
+
+    // Published for integrators; nothing in the database mirrors them yet.
     case "attestation_lock_released":
     case "bond_settled":
       break;
