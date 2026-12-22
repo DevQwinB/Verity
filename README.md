@@ -553,7 +553,7 @@ call it was built for.
 | `POST /v1/reexecutors/sync` | Bearer | mirror existing on-chain stake |
 | `GET /v1/reexecutors[/:id]` | — | stake, standing, record; the list is paginated (`?limit=&offset=`, default 50, max 200, total in `x-total-count`) |
 | `GET /v1/reexecutors/:id/assignments` | Bearer | work queue (403 for another account's id) |
-| `GET /v1/challenges` | — | |
+| `GET /v1/challenges` | — | Filters: `resolved`, `resolution` (`upheld`, `rejected`, `expired`), `resolution_method` (`reexecution_consensus`, `zk_proof`, `manual_review`) |
 | `GET /v1/taxonomy` | — | |
 | `GET /v1/reports/verification-rates` | — | |
 | `POST /v1/marketplaces` | Bearer | 201 on creation, 200 on rename; 400 for a name that is blank after trimming or over 100 characters |
