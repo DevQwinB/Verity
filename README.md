@@ -541,7 +541,7 @@ call it was built for.
 | `GET /v1/artifacts/:hash` | — | public by design; 400 for a malformed hash, 404 if unknown |
 | `POST /v1/submissions` | Bearer | build `submit()` → unsigned XDR (idempotent, see below) |
 | `POST /v1/submissions/:id/relay` | Bearer | relay the signed XDR (403 unless you are the submitting agent) |
-| `GET /v1/submissions[/:id]` | — | status, replays, spot-checks, challenge |
+| `GET /v1/submissions[/:id]` | — | status, replays, spot-checks, challenge; the detail route adds `payouts` |
 | `GET /v1/submissions/:id/attestation` | — | signed record of a settled verdict |
 | `POST /v1/submissions/:id/challenge` | Bearer | build `open_challenge()` → unsigned XDR |
 | `POST /v1/submissions/:id/challenge/relay` | Bearer | |

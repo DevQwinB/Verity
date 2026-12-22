@@ -166,6 +166,25 @@ export interface SlashingEventTable {
   created_at: GeneratedTimestamp;
 }
 
+export type PayoutKind =
+  | "bond_to_agent"
+  | "bond_to_challenger"
+  | "bond_to_treasury"
+  | "slash_to_challenger"
+  | "slash_to_treasury"
+  | "voter_reward";
+
+export interface SubmissionPayoutTable {
+  id: Generated<string>;
+  submission_id: string;
+  kind: PayoutKind;
+  /** Null for the treasury. */
+  recipient: string | null;
+  amount: string;
+  tx_hash: string;
+  ledger_closed_at: Timestamp;
+}
+
 export type ArtifactKind = "input" | "function" | "output" | "request_spec";
 
 export interface SubmissionArtifactTable {
@@ -221,6 +240,7 @@ export interface Database {
   zk_proof: ZkProofTable;
   attestation_export: AttestationExportTable;
   slashing_event: SlashingEventTable;
+  submission_payout: SubmissionPayoutTable;
   submission_artifact: SubmissionArtifactTable;
   webhook_subscription: WebhookSubscriptionTable;
   webhook_delivery: WebhookDeliveryTable;
