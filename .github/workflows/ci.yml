@@ -28,7 +28,7 @@ jobs:
         with:
           workspaces: contracts
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo build --locked --release --target wasm32v1-none -p escrow-gate -p zk-verifier-registry
+      - run: cargo build --locked --release --target wasm32v1-none --workspace --exclude verity-common
       - run: cargo test --locked
 
   typescript:
