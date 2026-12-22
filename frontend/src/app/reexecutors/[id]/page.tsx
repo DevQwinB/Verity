@@ -7,8 +7,8 @@ import type { GateConfig, Reexecutor, SlashingEvent } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { ReexecutorStatus, reexecutorStanding } from "../../../components/reexecutor-status";
 import { WithdrawStake } from "../../../components/withdraw-stake";
+import { RelativeTime } from "../../../components/relative-time";
 import {
-  formatRelativeTime,
   formatUnits,
   resolveBondAsset,
   truncateMiddle,
@@ -97,8 +97,12 @@ export default async function ReexecutorDetailPage({
         />
         <Tile
           label="Last seen"
-          value={reexecutor.last_seen_at ? formatRelativeTime(reexecutor.last_seen_at) : "Never"}
-          hint={`Joined ${formatRelativeTime(reexecutor.joined_at)}`}
+          value={reexecutor.last_seen_at ? <RelativeTime iso={reexecutor.last_seen_at} /> : "Never"}
+          hint={
+            <>
+              Joined <RelativeTime iso={reexecutor.joined_at} />
+            </>
+          }
         />
       </div>
 
@@ -141,7 +145,7 @@ export default async function ReexecutorDetailPage({
                       )}
                       : {event.reason}
                     </p>
-                    <p className="text-xs text-text-tertiary">{formatRelativeTime(event.created_at)}</p>
+                    <p className="text-xs text-text-tertiary"><RelativeTime iso={event.created_at} /></p>
                   </div>
                   <div className="text-right">
                     <p className="font-mono text-status-slashed">
@@ -168,7 +172,7 @@ export default async function ReexecutorDetailPage({
   );
 }
 
-function Tile({ label, value, hint }: { label: string; value: string; hint: string }) {
+function Tile({ label, value, hint }: { label: string; value: React.ReactNode; hint: React.ReactNode }) {
   return (
     <Card>
       <CardBody>

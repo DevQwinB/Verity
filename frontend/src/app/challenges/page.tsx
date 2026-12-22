@@ -5,7 +5,8 @@ import type { ChallengeListItem, GateConfig } from "../../lib/types";
 import { Card, CardBody } from "../../components/ui/card";
 import { Badge } from "../../components/ui/badge";
 import { Pager, PAGE_SIZE, parsePage } from "../../components/pager";
-import { formatRelativeTime, formatUnits, resolveBondAsset, truncateMiddle } from "../../lib/format";
+import { RelativeTime } from "../../components/relative-time";
+import { formatUnits, resolveBondAsset, truncateMiddle } from "../../lib/format";
 import { explorerUrl } from "../../lib/config";
 
 export const metadata: Metadata = { title: "Challenges" };
@@ -81,7 +82,7 @@ export default async function ChallengesPage({
                       </Link>
                       <p className="mt-1 text-xs text-text-tertiary">
                         Challenger {truncateMiddle(c.challenger_account, 6, 6)}, opened{" "}
-                        {formatRelativeTime(c.opened_at)}
+                        <RelativeTime iso={c.opened_at} />
                       </p>
                     </div>
                     <div className="flex items-center gap-4">

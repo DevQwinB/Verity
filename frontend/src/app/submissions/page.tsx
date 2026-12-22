@@ -6,8 +6,9 @@ import { Card, CardBody } from "../../components/ui/card";
 import { VerdictBadge } from "../../components/verdict-badge";
 import { buttonClasses } from "../../components/ui/button";
 import { Pager, PAGE_SIZE, parsePage } from "../../components/pager";
+import { RelativeTime } from "../../components/relative-time";
 import { cn } from "../../lib/utils";
-import { formatRelativeTime, formatUnits, resolveBondAsset, truncateMiddle } from "../../lib/format";
+import { formatUnits, resolveBondAsset, truncateMiddle } from "../../lib/format";
 
 export const metadata: Metadata = { title: "Submissions" };
 
@@ -135,7 +136,7 @@ export default async function SubmissionsPage({
                       </p>
                       <p className="mt-1 text-xs text-text-tertiary">
                         {s.task_type}, agent {truncateMiddle(s.agent_id, 4, 4)}, submitted{" "}
-                        {formatRelativeTime(s.submitted_at)}
+                        <RelativeTime iso={s.submitted_at} />
                       </p>
                     </div>
                     <div className="flex items-center gap-6">

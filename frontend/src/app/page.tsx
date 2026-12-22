@@ -6,11 +6,11 @@ import type { GateConfig, Reexecutor, Submission, VerificationRatesReport } from
 import { buttonClasses } from "../components/ui/button";
 import { VerdictBadge } from "../components/verdict-badge";
 import { FundAccountButton } from "../components/fund-account-button";
+import { RelativeTime } from "../components/relative-time";
 import { FREIGHTER_INSTALL_URL, explorerUrl, isTestnetPassphrase } from "../lib/config";
 import {
   bpsToPercent,
   formatDuration,
-  formatRelativeTime,
   formatUnits,
   resolveBondAsset,
   truncateMiddle,
@@ -115,7 +115,7 @@ export default async function HomePage() {
                     <div className="min-w-0">
                       <p className="font-mono text-sm">#{s.chain_submission_id}</p>
                       <p className="mt-0.5 truncate text-xs text-text-tertiary">
-                        {s.task_type}, {formatRelativeTime(s.submitted_at)}, agent {truncateMiddle(s.agent_id, 4, 4)}
+                        {s.task_type}, <RelativeTime iso={s.submitted_at} />, agent {truncateMiddle(s.agent_id, 4, 4)}
                       </p>
                     </div>
                     <VerdictBadge status={s.status} resolutionMethod={s.resolution_method} compact align="end" />

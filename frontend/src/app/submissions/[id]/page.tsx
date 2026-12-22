@@ -11,7 +11,6 @@ import { AutoRefresh } from "../../../components/auto-refresh";
 import {
   truncateMiddle,
   formatDuration,
-  formatRelativeTime,
   recordedWindowDeadlineIso,
   formatUnits,
   resolveBondAsset,
@@ -20,6 +19,7 @@ import { explorerUrl, NETWORK_PASSPHRASE } from "../../../lib/config";
 import { ChallengeWindowCountdown } from "../../../components/challenge-window-countdown";
 import { OpenChallengeButton } from "../../../components/open-challenge-button";
 import { AttestationCheck } from "../../../components/attestation-check";
+import { RelativeTime } from "../../../components/relative-time";
 import { submissionFingerprint } from "../../../lib/submission-status";
 import { lastGood } from "../../../lib/last-good";
 import { ARTIFACT_HASH, previewArtifact } from "../../../lib/artifact-cache";
@@ -182,7 +182,7 @@ export default async function SubmissionDetailPage({
           value={formatUnits(submission.bond_amount, asset.decimals, asset.symbol)}
           mono
         />
-        <Stat label={isDraft ? "Drafted" : "Submitted"} value={formatRelativeTime(submission.submitted_at)} />
+        <Stat label={isDraft ? "Drafted" : "Submitted"} value={<RelativeTime iso={submission.submitted_at} />} />
         <Card>
           <CardBody>
             {isDraft ? (
@@ -376,7 +376,7 @@ export default async function SubmissionDetailPage({
                 <span className="font-mono">
                   {formatUnits(challenge.challenger_bond, asset.decimals, asset.symbol)}
                 </span>{" "}
-                against this submission {formatRelativeTime(challenge.opened_at)}.
+                against this submission <RelativeTime iso={challenge.opened_at} />.
               </p>
               <p className="text-text-secondary">
                 {challenge.resolution === "upheld"
@@ -481,7 +481,7 @@ export default async function SubmissionDetailPage({
   );
 }
 
-function StatBody({ label, value, mono, capitalize }: { label: string; value: string; mono?: boolean; capitalize?: boolean }) {
+function StatBody({ label, value, mono, capitalize }: { label: string; value: React.ReactNode; mono?: boolean; capitalize?: boolean }) {
   return (
     <>
       <p className="text-xs uppercase tracking-wide text-text-tertiary">{label}</p>
@@ -490,7 +490,7 @@ function StatBody({ label, value, mono, capitalize }: { label: string; value: st
   );
 }
 
-function Stat(props: { label: string; value: string; mono?: boolean; capitalize?: boolean }) {
+function Stat(props: { label: string; value: React.ReactNode; mono?: boolean; capitalize?: boolean }) {
   return (
     <Card>
       <CardBody>
