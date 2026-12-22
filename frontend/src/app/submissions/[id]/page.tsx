@@ -24,6 +24,7 @@ import { submissionFingerprint } from "../../../lib/submission-status";
 import { lastGood } from "../../../lib/last-good";
 import { ARTIFACT_HASH, previewArtifact } from "../../../lib/artifact-cache";
 import { loadArtifact } from "../../../lib/artifacts";
+import { ExternalLink } from "@/components/ui/external-link";
 
 const loadSubmissionDetail = cache(async (id: string): Promise<SubmissionDetail | null> => {
   try {
@@ -200,9 +201,9 @@ export default async function SubmissionDetailPage({
 
       <dl className="grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
         <Fact label="Agent">
-          <a href={explorerUrl("account", submission.agent_id, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+          <ExternalLink href={explorerUrl("account", submission.agent_id, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
             {truncateMiddle(submission.agent_id, 8, 8)}
-          </a>
+          </ExternalLink>
         </Fact>
         {submission.escrow_value && (
           <Fact label="Declared escrow value">
@@ -213,16 +214,16 @@ export default async function SubmissionDetailPage({
         )}
         {submission.chain_tx_hash && submission.chain_submission_id && (
           <Fact label="Submit transaction">
-            <a href={explorerUrl("tx", submission.chain_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+            <ExternalLink href={explorerUrl("tx", submission.chain_tx_hash, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
               {truncateMiddle(submission.chain_tx_hash, 8, 8)}
-            </a>
+            </ExternalLink>
           </Fact>
         )}
         {submission.finalize_tx_hash && (
           <Fact label="Finalize transaction">
-            <a href={explorerUrl("tx", submission.finalize_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+            <ExternalLink href={explorerUrl("tx", submission.finalize_tx_hash, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
               {truncateMiddle(submission.finalize_tx_hash, 8, 8)}
-            </a>
+            </ExternalLink>
           </Fact>
         )}
       </dl>
@@ -298,14 +299,14 @@ export default async function SubmissionDetailPage({
                       </span>
                     )}
                     {r.slash_tx_hash && (
-                      <a href={explorerUrl("tx", r.slash_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className="text-xs text-status-slashed underline-offset-2 hover:underline">
+                      <ExternalLink href={explorerUrl("tx", r.slash_tx_hash, networkPassphrase)} className="text-xs text-status-slashed underline-offset-2 hover:underline">
                         slashed
-                      </a>
+                      </ExternalLink>
                     )}
                     {r.tx_hash && (
-                      <a href={explorerUrl("tx", r.tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
+                      <ExternalLink href={explorerUrl("tx", r.tx_hash, networkPassphrase)} className={`text-xs ${linkClass}`}>
                         vote tx
-                      </a>
+                      </ExternalLink>
                     )}
                   </div>
                 </li>
@@ -369,9 +370,9 @@ export default async function SubmissionDetailPage({
           {challenge ? (
             <div className="space-y-2 text-sm">
               <p>
-                <a href={explorerUrl("account", challenge.challenger_account, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+                <ExternalLink href={explorerUrl("account", challenge.challenger_account, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
                   {truncateMiddle(challenge.challenger_account, 6, 6)}
-                </a>{" "}
+                </ExternalLink>{" "}
                 bonded{" "}
                 <span className="font-mono">
                   {formatUnits(challenge.challenger_bond, asset.decimals, asset.symbol)}
@@ -388,9 +389,9 @@ export default async function SubmissionDetailPage({
                       : "Open. It resolves when a quorum of re-executors reaches consensus, or expires one window after it was opened."}
               </p>
               {challenge.chain_tx_hash && (
-                <a href={explorerUrl("tx", challenge.chain_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
+                <ExternalLink href={explorerUrl("tx", challenge.chain_tx_hash, networkPassphrase)} className={`text-xs ${linkClass}`}>
                   View challenge transaction
-                </a>
+                </ExternalLink>
               )}
             </div>
           ) : !submission.chain_submission_id ? (
@@ -427,9 +428,9 @@ export default async function SubmissionDetailPage({
             <dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2">
               {attestation.value.signer && (
                 <Fact label="Signer">
-                  <a href={explorerUrl("account", attestation.value.signer, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+                  <ExternalLink href={explorerUrl("account", attestation.value.signer, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
                     {truncateMiddle(attestation.value.signer, 8, 8)}
-                  </a>
+                  </ExternalLink>
                 </Fact>
               )}
               <Fact label="Signature (ed25519, base64)">
@@ -538,9 +539,9 @@ function ArtifactBlock({
           {artifact.truncated && (
             <p className="mt-2 text-xs text-text-tertiary">
               Shortened.{" "}
-              <a href={artifact.href} target="_blank" rel="noreferrer" className={linkClass}>
+              <ExternalLink href={artifact.href} className={linkClass}>
                 Show all ({Math.ceil(artifact.bytes / 1024)} KB)
-              </a>
+              </ExternalLink>
             </p>
           )}
         </>

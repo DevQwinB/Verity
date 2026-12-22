@@ -10,6 +10,7 @@ import { assertWalletNetwork, signXdr, WalletError, wrongNetworkMessage } from "
 import { explorerUrl } from "../lib/config";
 import { amountFieldError, formatUnits, parseXlmAmount, resolveBondAsset } from "../lib/format";
 import type { BondAsset } from "../lib/types";
+import { ExternalLink } from "@/components/ui/external-link";
 
 /** Lets a re-executor take stake back out. Renders nothing unless the
  * connected wallet is this re-executor's own account. */
@@ -160,14 +161,12 @@ export function WithdrawStake({
               {outcomeUnknown && (
                 <p className="text-xs">
                   The transaction may still be on-chain. Check your account on stellar.expert:{" "}
-                  <a
+                  <ExternalLink
                     href={explorerUrl("account", account, networkPassphrase)}
-                    target="_blank"
-                    rel="noreferrer"
                     className="text-accent underline-offset-2 hover:underline"
                   >
                     {account.slice(0, 6)}…{account.slice(-4)}
-                  </a>
+                  </ExternalLink>
                 </p>
               )}
             </div>
@@ -177,9 +176,9 @@ export function WithdrawStake({
       {txHash && (
         <p role="status" className="text-sm">
           Withdrawal confirmed.{" "}
-          <a href={explorerUrl("tx", txHash, networkPassphrase)} target="_blank" rel="noreferrer" className="text-accent underline-offset-2 hover:underline">
+          <ExternalLink href={explorerUrl("tx", txHash, networkPassphrase)} className="text-accent underline-offset-2 hover:underline">
             View transaction
-          </a>
+          </ExternalLink>
         </p>
       )}
     </div>

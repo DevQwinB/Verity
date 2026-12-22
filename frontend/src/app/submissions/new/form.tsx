@@ -15,6 +15,7 @@ import { amountFieldError, bpsToPercent, formatDuration, formatUnits, mapTrustli
 import { validateRetrievalSpec } from "../../../lib/retrieval-spec";
 import { cn } from "../../../lib/utils";
 import type { GateConfig, TaskType } from "../../../lib/types";
+import { ExternalLink } from "@/components/ui/external-link";
 
 function textToBase64(text: string): string {
   const bytes = new TextEncoder().encode(text);
@@ -468,14 +469,12 @@ export function NewSubmissionForm({ config }: { config: GateConfig }) {
           {outcomeUnknown && account && (
             <p className="text-xs">
               The transaction may still be on-chain. Check your account on stellar.expert:{" "}
-              <a
+              <ExternalLink
                 href={explorerUrl("account", account, config.network_passphrase)}
-                target="_blank"
-                rel="noreferrer"
                 className="text-accent underline-offset-2 hover:underline"
               >
                 {account.slice(0, 6)}…{account.slice(-4)}
-              </a>
+              </ExternalLink>
             </p>
           )}
         </div>

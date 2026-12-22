@@ -18,6 +18,7 @@ import {
   trustlineNote,
 } from "../../../lib/format";
 import type { GateConfig } from "../../../lib/types";
+import { ExternalLink } from "@/components/ui/external-link";
 
 type Status = "idle" | "checking" | "building" | "signing" | "relaying" | "done" | "error";
 
@@ -181,14 +182,12 @@ pnpm --filter @verity/reexecutor-agent start`;
                 <Link href={`/reexecutors/${result.id}`} className={buttonClasses("secondary")}>
                   View your re-executor page
                 </Link>
-                <a
+                <ExternalLink
                   href={explorerUrl("tx", result.txHash, config.network_passphrase)}
-                  target="_blank"
-                  rel="noreferrer"
                   className="text-accent underline-offset-2 hover:underline"
                 >
                   View transaction
-                </a>
+                </ExternalLink>
               </div>
             </div>
           ) : (
@@ -227,14 +226,12 @@ pnpm --filter @verity/reexecutor-agent start`;
                   {outcomeUnknown && account && (
                     <p className="text-xs">
                       The transaction may still be on-chain. Check your account on stellar.expert:{" "}
-                      <a
+                      <ExternalLink
                         href={explorerUrl("account", account, config.network_passphrase)}
-                        target="_blank"
-                        rel="noreferrer"
                         className="text-accent underline-offset-2 hover:underline"
                       >
                         {account.slice(0, 6)}…{account.slice(-4)}
-                      </a>
+                      </ExternalLink>
                     </p>
                   )}
                 </div>
@@ -283,14 +280,12 @@ pnpm --filter @verity/reexecutor-agent start`;
           </p>
           <p className="text-xs text-text-tertiary">
             See{" "}
-            <a
+            <ExternalLink
               href="https://github.com/DevQwinB/Verity/blob/main/reexecutor-agent/.env.example"
-              target="_blank"
-              rel="noreferrer"
               className="text-accent underline-offset-2 hover:underline"
             >
               reexecutor-agent/.env.example
-            </a>{" "}
+            </ExternalLink>{" "}
             for all configuration options, or run using Docker with{" "}
             <code className="rounded bg-surface px-1 py-0.5 font-mono text-xs text-text-primary">
               reexecutor-agent/Dockerfile

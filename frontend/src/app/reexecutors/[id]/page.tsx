@@ -14,6 +14,7 @@ import {
   truncateMiddle,
 } from "../../../lib/format";
 import { explorerUrl } from "../../../lib/config";
+import { ExternalLink } from "@/components/ui/external-link";
 
 const loadReexecutorDetail = cache((id: string) =>
   backendGetOrNull<{ reexecutor: Reexecutor; slashing_events: SlashingEvent[] }>(
@@ -64,14 +65,12 @@ export default async function ReexecutorDetailPage({
             ← Re-executors
           </Link>
           <h1 className="mt-2 font-mono text-xl">{truncateMiddle(reexecutor.stellar_account, 8, 8)}</h1>
-          <a
+          <ExternalLink
             href={explorerUrl("account", reexecutor.stellar_account, config.network_passphrase)}
-            target="_blank"
-            rel="noreferrer"
             className="text-xs text-accent underline-offset-2 hover:underline"
           >
             View account on stellar.expert
-          </a>
+          </ExternalLink>
         </div>
         <div className="flex max-w-xs flex-col items-end gap-1 text-right">
           <ReexecutorStatus reexecutor={reexecutor} allowlist={config.reexecutor_allowlist} />
@@ -148,14 +147,12 @@ export default async function ReexecutorDetailPage({
                       −{formatUnits(event.amount, asset.decimals, asset.symbol)}
                     </p>
                     {event.tx_hash && (
-                      <a
+                      <ExternalLink
                         href={explorerUrl("tx", event.tx_hash, config.network_passphrase)}
-                        target="_blank"
-                        rel="noreferrer"
                         className="text-xs text-accent underline-offset-2 hover:underline"
                       >
                         tx
-                      </a>
+                      </ExternalLink>
                     )}
                   </div>
                 </li>

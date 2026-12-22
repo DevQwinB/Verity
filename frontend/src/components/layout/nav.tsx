@@ -11,6 +11,7 @@ import { truncateMiddle } from "../../lib/format";
 import { FREIGHTER_INSTALL_URL } from "../../lib/config";
 import { Button } from "../ui/button";
 import { LiveStatus } from "../live-status";
+import { ExternalLink } from "@/components/ui/external-link";
 
 const LINKS = [
   { href: "/submissions", label: "Submissions" },
@@ -149,14 +150,12 @@ export function Nav() {
             <p className="text-text-primary">
               {problem.message}{" "}
               {problem.code === "not-installed" && (
-                <a
+                <ExternalLink
                   href={FREIGHTER_INSTALL_URL}
-                  target="_blank"
-                  rel="noreferrer"
                   className="text-accent underline-offset-2 hover:underline"
                 >
                   Install Freighter
-                </a>
+                </ExternalLink>
               )}
             </p>
             {!persistentProblem && (

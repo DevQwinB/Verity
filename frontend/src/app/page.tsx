@@ -15,6 +15,7 @@ import {
   resolveBondAsset,
   truncateMiddle,
 } from "../lib/format";
+import { ExternalLink } from "@/components/ui/external-link";
 
 const linkClass = "text-accent underline-offset-2 hover:underline";
 
@@ -210,14 +211,12 @@ export default async function HomePage() {
             )}
             <li>This is Stellar testnet. The {asset.symbol} has no value and the contracts are unaudited.</li>
           </ul>
-          <a
+          <ExternalLink
             href={explorerUrl("contract", config.escrow_gate_contract_id, config.network_passphrase)}
-            target="_blank"
-            rel="noreferrer"
             className={`mt-5 inline-block font-mono text-xs ${linkClass}`}
           >
             EscrowGate {truncateMiddle(config.escrow_gate_contract_id, 6, 6)} on stellar.expert
-          </a>
+          </ExternalLink>
         </aside>
       </section>
 
@@ -234,9 +233,9 @@ export default async function HomePage() {
             <p className="mt-2 text-sm leading-relaxed text-text-secondary">
               The wallet extension Verity signs with. Create an account in it, or import one.
             </p>
-            <a href={FREIGHTER_INSTALL_URL} target="_blank" rel="noreferrer" className={`mt-3 inline-block text-sm ${linkClass}`}>
+            <ExternalLink href={FREIGHTER_INSTALL_URL} className={`mt-3 inline-block text-sm ${linkClass}`}>
               freighter.app
-            </a>
+            </ExternalLink>
           </li>
           <li>
             <h3 className="text-sm font-medium">{onTestnet ? "Switch it to Testnet" : "Match the configured network"}</h3>
