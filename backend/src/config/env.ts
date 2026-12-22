@@ -63,6 +63,7 @@ export const envSchema = z.object({
   ESCROW_GATE_CONTRACT_ID: contractId,
   ZK_VERIFIER_REGISTRY_CONTRACT_ID: contractId,
   BOND_ASSET_CONTRACT_ID: contractId,
+  NATIVE_SAC_CONTRACT_ID: contractId.optional(),
   DATABASE_URL: databaseUrl,
   KEEPER_SECRET_KEY: secretSeed,
   // Signs SEP-10 challenges. Defaults to the keeper key; give it its own so

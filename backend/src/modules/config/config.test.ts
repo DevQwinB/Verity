@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import { env } from "../../config/env.js";
 
 const keeper = Keypair.random();
 const attestor = Keypair.random();
@@ -13,6 +12,7 @@ Object.assign(process.env, {
   ESCROW_GATE_CONTRACT_ID: StrKey.encodeContract(Buffer.alloc(32)),
   ZK_VERIFIER_REGISTRY_CONTRACT_ID: StrKey.encodeContract(Buffer.alloc(32)),
   BOND_ASSET_CONTRACT_ID: StrKey.encodeContract(Buffer.alloc(32)),
+  NATIVE_SAC_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
   DATABASE_URL: "postgres://unused:unused@127.0.0.1:1/unused",
   KEEPER_SECRET_KEY: keeper.secret(),
   ATTESTATION_SIGNING_SECRET: attestor.secret(),
@@ -24,6 +24,7 @@ Object.assign(process.env, {
 const { escrowGateAsKeeper } = await import("../../chain/clients.js");
 const { attestationSigningKey } = await import("../attestations/export.js");
 const { buildApp } = await import("../../app.js");
+const { env } = await import("../../config/env.js");
 
 const mockGateConfig = {
   min_stake_floor: 5000000000n,

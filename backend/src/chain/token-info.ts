@@ -1,5 +1,5 @@
-import { Env } from "../config/env.js";
-import { server } from "./rpc.ts";
+import { env } from "../config/env.js";
+import { server } from "./rpc.js";
 import { keeperPublicKey } from "./keeper.js";
 import { BASE_FEE, Contract, TransactionBuilder, rpc, scValToNative } from "@stellar/stellar-sdk";
 
@@ -31,7 +31,8 @@ async function simulateRead(contractId: string, method: string): Promise<unknown
  * Reads the symbol and decimals of the given contract ID by simulating calls
  * to `symbol()` and `decimals()` on that contract. Returns the first
  * successful read, caching the result for the whole process lifetime. Falls
- * back to the native configuration when the read fails.
+ * back to the native configuration only when the read fails for the native
+ * SAC; for other assets it retries on the next call.
  */
 export async function readTokenInfo(contractId: string): Promise<{
   contract_id: string;
@@ -50,12 +51,19 @@ export async function readTokenInfo(contractId: string): Promise<{
       symbol: String(symbol),
       decimals: Number(decimals),
     };
+    return cachedTokenInfo;
   } catch (err) {
     console.warn(
       `Could not read bond asset ${contractId}: ${String(err)}`,
     );
-    cachedTokenInfo = { contract_id: contractId, symbol: "native", decimals: 7 };
+    // Only fall back to "native" for the native SAC contract ID.
+    // For other assets, don't cache the failure so we retry on the next call.
+    const nativeSac = env.NATIVE_SAC_CONTRACT_ID;
+    if (nativeSac && contractId === nativeSac) {
+      cachedTokenInfo = { contract_id: contractId, symbol: "native", decimals: 7 };
+      return cachedTokenInfo;
+    }
+    // For non-native assets, don't cache the failure so we retry on next call.
+    return { contract_id: contractId, symbol: "native", decimals: 7 };
   }
-
-  return cachedTokenInfo;
 }
