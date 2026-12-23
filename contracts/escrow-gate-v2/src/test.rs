@@ -412,3 +412,124 @@ fn example_marketplace_releases_a_verified_escrow_against_v2() {
     assert_eq!(w.token.balance(&mkt_id), 0);
     assert!(mkt.get_escrow(&escrow_id).unwrap().released);
 }
+
+// ── The proof journal (#497) ─────────────────────────────────────────────────
+
+mod journal {
+    use crate::journal::{decode, digest, Journal, JOURNAL_LEN, JOURNAL_VERSION};
+    use soroban_sdk::{Bytes, BytesN, Env};
+    use verity_common::Error;
+
+    /// A journal laid out as `prover/JOURNAL.md` fixes it: version, input hash, output hash.
+    fn journal_bytes(e: &Env, version: [u8; 4], input: u8, output: u8) -> Bytes {
+        let mut raw = [0u8; 68];
+        raw[0..4].copy_from_slice(&version);
+        raw[4..36].fill(input);
+        raw[36..68].fill(output);
+        Bytes::from_slice(e, &raw)
+    }
+
+    fn hex32(e: &Env, hex: &str) -> BytesN<32> {
+        let mut out = [0u8; 32];
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+        }
+        BytesN::from_array(e, &out)
+    }
+
+    #[test]
+    fn a_version_1_journal_decodes_to_its_fields_and_digest() {
+        let e = Env::default();
+        let bytes = journal_bytes(&e, [0, 0, 0, 1], 0x11, 0x22);
+
+        assert_eq!(
+            decode(&e, &bytes),
+            Ok(Journal {
+                version: JOURNAL_VERSION,
+                input_hash: BytesN::from_array(&e, &[0x11; 32]),
+                output_hash: BytesN::from_array(&e, &[0x22; 32]),
+            })
+        );
+        // Computed outside the contract (node:crypto) over the same 68 bytes.
+        assert_eq!(
+            digest(&e, &bytes),
+            hex32(&e, "22892f9a092fc1bf62fdfc5b81b1c7a2c207e5d9d636216b3ac5ec49f2481cb4")
+        );
+    }
+
+    #[test]
+    fn a_no_output_journal_decodes_with_a_zero_output_hash() {
+        let e = Env::default();
+        let bytes = journal_bytes(&e, [0, 0, 0, 1], 0x11, 0x00);
+
+        let journal = decode(&e, &bytes).unwrap();
+        assert_eq!(journal.output_hash, BytesN::from_array(&e, &[0u8; 32]));
+        assert_eq!(journal.input_hash, BytesN::from_array(&e, &[0x11; 32]));
+        assert_eq!(
+            digest(&e, &bytes),
+            hex32(&e, "0cf1c69cb7184fde6ddafe45c8fd63cd884c3caa8c2018b1b3198e018567e7b9")
+        );
+    }
+
+    #[test]
+    fn any_length_but_68_is_malformed() {
+        let e = Env::default();
+        for len in [0u32, 1, 4, 36, 67, 69, 100, 1000] {
+            // A valid version prefix, so only the length is wrong.
+            let mut raw = std::vec![0u8; len as usize];
+            if len >= 4 {
+                raw[3] = 1;
+            }
+            assert_eq!(
+                decode(&e, &Bytes::from_slice(&e, &raw)),
+                Err(Error::JournalMalformed),
+                "{len} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_never_panics_on_any_length_up_to_1000() {
+        let e = Env::default();
+        for len in 0..=1000u32 {
+            let raw: std::vec::Vec<u8> = (0..len).map(|i| (i * 31 % 256) as u8).collect();
+            let result = decode(&e, &Bytes::from_slice(&e, &raw));
+            if len == JOURNAL_LEN {
+                // These bytes start 00 1f 3e 5d: a version, but not 1.
+                assert_eq!(result, Err(Error::JournalVersionUnsupported));
+            } else {
+                assert_eq!(result, Err(Error::JournalMalformed), "{len} bytes");
+            }
+        }
+    }
+
+    #[test]
+    fn any_version_but_1_is_unsupported() {
+        let e = Env::default();
+        for version in [
+            [0, 0, 0, 0],
+            [0, 0, 0, 2],
+            [0xff, 0xff, 0xff, 0xff],
+            // 1 written little-endian is 16777216 big-endian: still not version 1.
+            [1, 0, 0, 0],
+        ] {
+            assert_eq!(
+                decode(&e, &journal_bytes(&e, version, 0x11, 0x22)),
+                Err(Error::JournalVersionUnsupported),
+                "{version:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_journal_is_malformed_whatever_its_version_says() {
+        let e = Env::default();
+        let mut raw = [0u8; 67];
+        raw[3] = 2;
+        assert_eq!(
+            decode(&e, &Bytes::from_slice(&e, &raw)),
+            Err(Error::JournalMalformed)
+        );
+        assert_eq!(JOURNAL_LEN, 68);
+    }
+}

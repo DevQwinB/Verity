@@ -14,6 +14,7 @@
 #![allow(clippy::too_many_arguments)]
 
 mod events;
+pub mod journal;
 mod storage;
 
 use events::{
