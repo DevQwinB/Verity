@@ -69,3 +69,19 @@ test("stellar.toml includes VERITY_ATTESTATION_SIGNING_KEY", async () => {
     "stellar.toml must contain VERITY_ATTESTATION_SIGNING_KEY with configured key"
   );
 });
+
+test("/v1/config returns the v2 gate and verifier ids, null when unset", async () => {
+  const app = await buildApp();
+  const unset = (await app.inject({ method: "GET", url: "/v1/config" })).json();
+  assert.equal(unset.escrow_gate_v2_contract_id, null);
+  assert.equal(unset.risc0_verifier_contract_id, null);
+
+  const { env } = await import("../../config/env.js");
+  const gate = StrKey.encodeContract(Buffer.alloc(32, 1));
+  const verifier = StrKey.encodeContract(Buffer.alloc(32, 2));
+  Object.assign(env, { ESCROW_GATE_V2_CONTRACT_ID: gate, RISC0_VERIFIER_CONTRACT_ID: verifier });
+
+  const set = (await app.inject({ method: "GET", url: "/v1/config" })).json();
+  assert.equal(set.escrow_gate_v2_contract_id, gate);
+  assert.equal(set.risc0_verifier_contract_id, verifier);
+});
