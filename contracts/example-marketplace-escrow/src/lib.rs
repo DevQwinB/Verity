@@ -271,7 +271,9 @@ impl ExampleMarketplaceEscrow {
         // be paid.
         token.transfer(&contract_address, to.clone(), &rec.amount);
         rec.released = true;
-        e.storage().persistent().set(&DataKey::Escrow(escrow_id), &rec);
+        e.storage()
+            .persistent()
+            .set(&DataKey::Escrow(escrow_id), &rec);
         bump(&e, escrow_id);
 
         EscrowReleased {
@@ -312,10 +314,16 @@ impl ExampleMarketplaceEscrow {
         }
 
         let token = soroban_sdk::token::TokenClient::new(&e, &rec.token);
-        token.transfer(&e.current_contract_address(), rec.poster.clone(), &rec.amount);
+        token.transfer(
+            &e.current_contract_address(),
+            rec.poster.clone(),
+            &rec.amount,
+        );
 
         rec.released = true;
-        e.storage().persistent().set(&DataKey::Escrow(escrow_id), &rec);
+        e.storage()
+            .persistent()
+            .set(&DataKey::Escrow(escrow_id), &rec);
         bump(&e, escrow_id);
         EscrowRefunded {
             escrow_id,
