@@ -50,6 +50,31 @@ export async function assertRpcNetwork(deps: {
   if (problem) throw new Error(problem);
 }
 
+const FEE_READ_TIMEOUT_MS = 5_000;
+
+/** The fee a confirmed transaction was charged, in stroops: `feeCharged` of
+ * its TransactionResult, a bigint in stellar-sdk 17. This is what was paid,
+ * not the maximum the transaction offered. The fee is only bookkeeping, so
+ * this never throws: null, with a warning, when it cannot be read. */
+export async function readFeeCharged(txHash: string, timeoutMs = FEE_READ_TIMEOUT_MS): Promise<bigint | null> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const got = await Promise.race([
+      server.getTransaction(txHash),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs);
+      }),
+    ]);
+    if (got.status === rpc.Api.GetTransactionStatus.NOT_FOUND) throw new Error("the RPC does not have it");
+    return got.resultXdr.feeCharged;
+  } catch (err) {
+    console.warn(`could not read the fee of transaction ${txHash}: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface GateCall {
   /** Account that pays for and authorises the transaction. */
   source: string;

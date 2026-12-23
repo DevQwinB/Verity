@@ -12,7 +12,6 @@ Object.assign(process.env, {
   ESCROW_GATE_CONTRACT_ID: StrKey.encodeContract(Buffer.alloc(32)),
   ZK_VERIFIER_REGISTRY_CONTRACT_ID: StrKey.encodeContract(Buffer.alloc(32)),
   BOND_ASSET_CONTRACT_ID: StrKey.encodeContract(Buffer.alloc(32)),
-  NATIVE_SAC_CONTRACT_ID: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
   DATABASE_URL: "postgres://unused:unused@127.0.0.1:1/unused",
   KEEPER_SECRET_KEY: keeper.secret(),
   ATTESTATION_SIGNING_SECRET: attestor.secret(),
@@ -25,6 +24,8 @@ const { escrowGateAsKeeper } = await import("../../chain/clients.js");
 const { attestationSigningKey } = await import("../attestations/export.js");
 const { buildApp } = await import("../../app.js");
 const { env } = await import("../../config/env.js");
+const { tokenReader } = await import("../../chain/token-info.js");
+tokenReader.read = async (_id, method) => (method === "symbol" ? "native" : 7);
 
 const mockGateConfig = {
   min_stake_floor: 5000000000n,
@@ -74,4 +75,20 @@ test("stellar.toml includes VERITY_ATTESTATION_SIGNING_KEY", async () => {
     res.body.includes(`VERITY_ATTESTATION_SIGNING_KEY="${attestor.publicKey()}"`),
     "stellar.toml must contain VERITY_ATTESTATION_SIGNING_KEY with configured key"
   );
+});
+
+test("/v1/config returns the v2 gate and verifier ids, null when unset", async () => {
+  const app = await buildApp();
+  const unset = (await app.inject({ method: "GET", url: "/v1/config" })).json();
+  assert.equal(unset.escrow_gate_v2_contract_id, null);
+  assert.equal(unset.risc0_verifier_contract_id, null);
+
+  const { env } = await import("../../config/env.js");
+  const gate = StrKey.encodeContract(Buffer.alloc(32, 1));
+  const verifier = StrKey.encodeContract(Buffer.alloc(32, 2));
+  Object.assign(env, { ESCROW_GATE_V2_CONTRACT_ID: gate, RISC0_VERIFIER_CONTRACT_ID: verifier });
+
+  const set = (await app.inject({ method: "GET", url: "/v1/config" })).json();
+  assert.equal(set.escrow_gate_v2_contract_id, gate);
+  assert.equal(set.risc0_verifier_contract_id, verifier);
 });
