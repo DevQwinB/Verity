@@ -836,6 +836,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "escrow-gate-v2"
+version = "0.1.0"
+dependencies = [
+ "example-marketplace-escrow",
+ "soroban-sdk",
+ "verity-common",
+]
+
+[[package]]
 name = "ethnum"
 version = "1.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
