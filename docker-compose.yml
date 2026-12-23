@@ -128,6 +128,7 @@ services:
       - "${WEB_BIND:-127.0.0.1}:3000:3000"
     environment:
       BACKEND_URL: http://backend:3001
+      SITE_URL: ${SITE_URL:-}
     depends_on:
       backend:
         condition: service_healthy
