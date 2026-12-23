@@ -3,7 +3,7 @@ import { Errors } from "escrow-gate";
 import { env } from "../config/env.js";
 import { escrowGateAsKeeper } from "./clients.js";
 import { withKeeperLock } from "./keeper.js";
-import { fromChainVerdict } from "./mappers.js";
+import { fromChainResolutionMethod, fromChainVerdict } from "./mappers.js";
 
 function isTransactionStillPending(err: unknown): boolean {
   if (!err) return false;
@@ -61,6 +61,23 @@ export function consensusOutcome(record: SubmissionRecord): "verified" | "slashe
   if (record.bonded_weight_matched * 10000n >= rhs) return "verified";
   if (record.bonded_weight_mismatched * 10000n >= rhs) return "slashed";
   return null;
+}
+
+/** Which recorded vote (true = match) the contract pays from the reward pool,
+ * or null when it pays nobody. Mirrors the contract's wrong_vote(): only a
+ * submission finalized by re-execution consensus has a winning side; a
+ * window that elapsed, or a proof, rewards no voter. */
+export function winningVote(record: SubmissionRecord): boolean | null {
+  if (!record.finalized) return null;
+  if (fromChainResolutionMethod(record.resolution_method) !== "reexecution_consensus") return null;
+  switch (fromChainVerdict(record.verdict)) {
+    case "verified":
+      return true;
+    case "slashed":
+      return false;
+    default:
+      return null;
+  }
 }
 
 /** The challenger bond floor the contract will enforce for this submission:
@@ -136,4 +153,35 @@ export function releaseAttestationLockOnChain(chainSubmissionId: string, reexecu
       throw err;
     }
   });
+}
+
+/** Pays a winning voter what a slash added to the reward pool after its own
+ * lock was released (release_attestation_lock() pays the pool only as it
+ * stood then). Simulated first: when nothing is owed, nothing is signed or
+ * sent and 0 is returned. Otherwise returns the amount paid. */
+export function claimVoterRewardOnChain(chainSubmissionId: string, reexecutor: string): Promise<bigint> {
+  return withKeeperLock(async () => {
+    const tx = await escrowGateAsKeeper.claim_voter_reward(
+      { submission_id: BigInt(chainSubmissionId), reexecutor },
+      { timeoutInSeconds: env.KEEPER_TX_TIMEOUT_S }
+    );
+    return sendIfOwed(tx, (t) => signAndSendKeeperTx<any>(t));
+  });
+}
+
+interface SimulatedAmountTx {
+  result: { unwrap(): bigint | number };
+}
+
+/** The decision claimVoterRewardOnChain makes on a simulated claim: send it
+ * only when the simulation says something is owed. Separate so it can be
+ * tested without an RPC. */
+export async function sendIfOwed<T extends SimulatedAmountTx>(
+  tx: T,
+  send: (tx: T) => Promise<SimulatedAmountTx>
+): Promise<bigint> {
+  const owed = BigInt(tx.result.unwrap());
+  if (owed <= 0n) return 0n;
+  const sent = await send(tx);
+  return BigInt(sent.result.unwrap());
 }
