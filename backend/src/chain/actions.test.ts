@@ -26,6 +26,9 @@ const {
   finalizeOnChain,
   resolveChallengeOnChain,
   releaseAttestationLockOnChain,
+  claimVoterRewardOnChain,
+  sendIfOwed,
+  winningVote,
 } = await import("./actions.js");
 const { escrowGateAsKeeper } = await import("./clients.js");
 
@@ -230,5 +233,97 @@ describe("keeper transactions timeout option", () => {
       escrowGateAsKeeper.finalize = orig;
       console.error = origError;
     }
+  });
+});
+
+describe("winningVote", () => {
+  const consensus = { tag: "ReexecutionConsensus", values: undefined };
+  it("is the match side for a consensus-verified submission and the mismatch side for a slashed one", () => {
+    assert.equal(
+      winningVote(record({ finalized: true, resolution_method: consensus, verdict: { tag: "Verified", values: undefined } } as any)),
+      true
+    );
+    assert.equal(
+      winningVote(record({ finalized: true, resolution_method: consensus, verdict: { tag: "Slashed", values: undefined } } as any)),
+      false
+    );
+  });
+
+  it("is null when the contract pays no voter: window elapsed, zk proof, or not finalized", () => {
+    for (const method of ["WindowElapsed", "ZkProof"]) {
+      assert.equal(
+        winningVote(
+          record({ finalized: true, resolution_method: { tag: method, values: undefined }, verdict: { tag: "Verified", values: undefined } } as any)
+        ),
+        null
+      );
+    }
+    assert.equal(
+      winningVote(record({ finalized: false, resolution_method: consensus, verdict: { tag: "Verified", values: undefined } } as any)),
+      null
+    );
+    assert.equal(
+      winningVote(record({ finalized: true, resolution_method: consensus, verdict: { tag: "ExpiredUnverified", values: undefined } } as any)),
+      null
+    );
+  });
+});
+
+describe("claimVoterRewardOnChain", () => {
+  it("sends nothing when the simulation shows nothing is owed", async () => {
+    const orig = escrowGateAsKeeper.claim_voter_reward;
+    let sent = 0;
+    escrowGateAsKeeper.claim_voter_reward = (async () => ({
+      result: { unwrap: () => 0n },
+      signAndSend: async () => {
+        sent++;
+        return { result: { unwrap: () => 0n } };
+      },
+    })) as any;
+    try {
+      assert.equal(await claimVoterRewardOnChain("42", Keypair.random().publicKey()), 0n);
+      assert.equal(sent, 0);
+    } finally {
+      escrowGateAsKeeper.claim_voter_reward = orig;
+    }
+  });
+
+  it("signs and sends when the simulation shows an amount owed, and returns what was paid", async () => {
+    const orig = escrowGateAsKeeper.claim_voter_reward;
+    const calls: any[] = [];
+    let sent = 0;
+    escrowGateAsKeeper.claim_voter_reward = (async (args: any) => {
+      calls.push(args);
+      return {
+        result: { unwrap: () => 25n },
+        signAndSend: async () => {
+          sent++;
+          return { result: { unwrap: () => 25n }, sendTransactionResponse: { hash: "claim_tx" } };
+        },
+      };
+    }) as any;
+    const voter = Keypair.random().publicKey();
+    try {
+      assert.equal(await claimVoterRewardOnChain("42", voter), 25n);
+      assert.equal(sent, 1);
+      assert.deepEqual(calls, [{ submission_id: 42n, reexecutor: voter }]);
+    } finally {
+      escrowGateAsKeeper.claim_voter_reward = orig;
+    }
+  });
+});
+
+describe("sendIfOwed", () => {
+  it("never sends for zero or negative simulated amounts", async () => {
+    let sent = 0;
+    const send = async () => {
+      sent++;
+      return { result: { unwrap: () => 1n } };
+    };
+    assert.equal(await sendIfOwed({ result: { unwrap: () => 0n } }, send), 0n);
+    assert.equal(await sendIfOwed({ result: { unwrap: () => -1 } }, send), 0n);
+    assert.equal(sent, 0);
+    assert.equal(await sendIfOwed({ result: { unwrap: () => 3 } }, send), 1n);
+    assert.equal(sent, 1);
   });
 });

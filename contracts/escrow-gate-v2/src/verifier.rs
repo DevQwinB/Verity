@@ -1,30 +1,34 @@
+//! The one call EscrowGate v2 makes to the RISC Zero Groth16 verifier (#498).
+//!
+//! The interface is NethermindEth/stellar-risc0-verifier's
+//! `RiscZeroVerifierInterface::verify` (`contracts/interface/src/lib.rs`):
+//! `verify(seal, image_id, journal)`, where `journal` is the SHA-256 digest of
+//! the journal bytes. It returns an error on a bad seal. `test::mock_verifier`
+//! records where this was confirmed, and what has not been confirmed on a
+//! deployed instance.
+
 use soroban_sdk::{contractclient, Address, Bytes, BytesN, Env};
 use verity_common::Error;
 
-/// Interface to the external RISC Zero Groth16 verifier contract.
-///
-/// The verifier's `verify(journal_sha256, image_id, seal)` accepts a journal digest,
-/// an image id and a proof seal and returns `true` only when the proof verifies
-/// against the declared program's image id. Every refusal path (panic, contract
-/// error, or `false`) is mapped to `Err(Error::ProofRejected)` so the calling
-/// transaction never traps on a rejected seal.
-#[soroban_sdk::contractclient(name = "RiscZeroVerifierClient")]
+#[contractclient(name = "RiscZeroVerifierClient")]
+#[allow(dead_code)] // Only the generated client is used.
 pub trait RiscZeroVerifier {
-    /// Verifies a receipt by submitting the seal, image id and journal digest to the
-    /// verifier contract at `verifier`. Returns `Ok(())` only when the verifier
-    /// accepts; any refusal becomes `Err(Error::ProofRejected)`.
-    fn verify_receipt(
-        e: &Env,
-        verifier: &Address,
-        seal: &Bytes,
-        image_id: &BytesN<32>,
-        journal_digest: &BytesN<32>,
-    ) -> Result<(), Error> {
-        let client = RiscZeroVerifierClient::new(e, verifier);
-        match client.try_verify(journal_digest, image_id, seal) {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(err)) => Err(err),
-            Err(_) => Err(Error::ProofRejected),
-        }
+    fn verify(env: Env, seal: Bytes, image_id: BytesN<32>, journal: BytesN<32>);
+}
+
+/// `Ok(())` only when `verifier` accepts the proof. Every refusal, including a
+/// contract error, a panic, or an address with no contract, is
+/// [`Error::ProofRejected`], so a bad seal never traps the calling transaction.
+#[allow(dead_code)] // Wired in when proof settlement lands.
+pub fn verify_receipt(
+    e: &Env,
+    verifier: &Address,
+    seal: &Bytes,
+    image_id: &BytesN<32>,
+    journal_digest: &BytesN<32>,
+) -> Result<(), Error> {
+    match RiscZeroVerifierClient::new(e, verifier).try_verify(seal, image_id, journal_digest) {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(Error::ProofRejected),
     }
 }
