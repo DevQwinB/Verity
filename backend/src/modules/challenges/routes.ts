@@ -14,6 +14,8 @@ export async function challengesRoutes(app: FastifyInstance) {
     const query = z
       .object({
         resolved: z.enum(["true", "false"]).optional(),
+        resolution: z.enum(["upheld", "rejected", "expired"]).optional(),
+        resolution_method: z.enum(["reexecution_consensus", "zk_proof", "manual_review"]).optional(),
         limit: z.coerce.number().int().min(1).max(200).optional(),
         offset: z.coerce.number().int().min(0).optional(),
       })
@@ -27,6 +29,10 @@ export async function challengesRoutes(app: FastifyInstance) {
       .innerJoin("submission", "submission.id", "challenge.submission_id");
     if (query.resolved === "true") filtered = filtered.where("challenge.resolved_at", "is not", null);
     if (query.resolved === "false") filtered = filtered.where("challenge.resolved_at", "is", null);
+    if (query.resolution) filtered = filtered.where("challenge.resolution", "=", query.resolution);
+    if (query.resolution_method) {
+      filtered = filtered.where("challenge.resolution_method", "=", query.resolution_method);
+    }
     const page = filtered
       .select([
         "challenge.id",

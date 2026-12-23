@@ -8,7 +8,7 @@ import { Button, buttonClasses } from "../../../components/ui/button";
 import { LiveStatus } from "../../../components/live-status";
 import { registerReexecutor, relayReexecutorStake, ActionTimeoutError } from "../../../lib/client-api";
 import { assertWalletNetwork, signXdr, WalletError, wrongNetworkMessage } from "../../../lib/wallet";
-import { NETWORK_PASSPHRASE, explorerUrl } from "../../../lib/config";
+import { NETWORK_PASSPHRASE, explorerUrl, isTestnetPassphrase, networkName } from "../../../lib/config";
 import {
   amountFieldError,
   formatUnits,
@@ -18,6 +18,7 @@ import {
   trustlineNote,
 } from "../../../lib/format";
 import type { GateConfig } from "../../../lib/types";
+import { ExternalLink } from "@/components/ui/external-link";
 
 type Status = "idle" | "checking" | "building" | "signing" | "relaying" | "done" | "error";
 
@@ -71,7 +72,7 @@ pnpm --filter @verity/reexecutor-agent start`;
         : status === "signing"
           ? "Awaiting signature in Freighter..."
           : status === "relaying"
-            ? "Submitting to testnet..."
+            ? `Submitting to ${networkName(config.network_passphrase)}...`
             : "Stake and register";
 
   async function handleRegister() {
@@ -125,7 +126,8 @@ pnpm --filter @verity/reexecutor-agent start`;
         <h1 className="mt-2 text-2xl font-semibold tracking-tight">Register as a re-executor</h1>
         <p className="mt-1 max-w-prose text-sm text-text-secondary">
           A re-executor stakes {asset.symbol} on EscrowGate, runs a worker that replays submitted work, and
-          votes on-chain on whether it matches. Staking is a real, signed testnet transaction; the
+          votes on-chain on whether it matches. Staking is a real, signed{" "}
+          {isTestnetPassphrase(config.network_passphrase) && "testnet "}transaction; the
           contract holds the stake.
         </p>
       </div>
@@ -168,7 +170,8 @@ pnpm --filter @verity/reexecutor-agent start`;
           {status === "done" && result ? (
             <div className="space-y-3 text-sm" role="status">
               <p className="text-status-verified">
-                Stake of {formatUnits(result.stake.toString(), asset.decimals, asset.symbol)} confirmed on testnet.
+                Stake of {formatUnits(result.stake.toString(), asset.decimals, asset.symbol)} confirmed on{" "}
+                {networkName(config.network_passphrase)}.
               </p>
               <p className="max-w-prose text-text-secondary">
                 {result.stake < floor
@@ -181,14 +184,12 @@ pnpm --filter @verity/reexecutor-agent start`;
                 <Link href={`/reexecutors/${result.id}`} className={buttonClasses("secondary")}>
                   View your re-executor page
                 </Link>
-                <a
+                <ExternalLink
                   href={explorerUrl("tx", result.txHash, config.network_passphrase)}
-                  target="_blank"
-                  rel="noreferrer"
                   className="text-accent underline-offset-2 hover:underline"
                 >
                   View transaction
-                </a>
+                </ExternalLink>
               </div>
             </div>
           ) : (
@@ -227,14 +228,12 @@ pnpm --filter @verity/reexecutor-agent start`;
                   {outcomeUnknown && account && (
                     <p className="text-xs">
                       The transaction may still be on-chain. Check your account on stellar.expert:{" "}
-                      <a
+                      <ExternalLink
                         href={explorerUrl("account", account, config.network_passphrase)}
-                        target="_blank"
-                        rel="noreferrer"
                         className="text-accent underline-offset-2 hover:underline"
                       >
                         {account.slice(0, 6)}…{account.slice(-4)}
-                      </a>
+                      </ExternalLink>
                     </p>
                   )}
                 </div>
@@ -283,14 +282,12 @@ pnpm --filter @verity/reexecutor-agent start`;
           </p>
           <p className="text-xs text-text-tertiary">
             See{" "}
-            <a
+            <ExternalLink
               href="https://github.com/DevQwinB/Verity/blob/main/reexecutor-agent/.env.example"
-              target="_blank"
-              rel="noreferrer"
               className="text-accent underline-offset-2 hover:underline"
             >
               reexecutor-agent/.env.example
-            </a>{" "}
+            </ExternalLink>{" "}
             for all configuration options, or run using Docker with{" "}
             <code className="rounded bg-surface px-1 py-0.5 font-mono text-xs text-text-primary">
               reexecutor-agent/Dockerfile
