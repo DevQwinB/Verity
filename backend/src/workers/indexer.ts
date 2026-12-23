@@ -14,7 +14,7 @@ import {
 import { escrowGateAsKeeper } from "../chain/clients.js";
 import { consensusOutcome, finalizeOnChain, minChallengerBond, readSubmission } from "../chain/actions.js";
 import { recordOpenedChallenge } from "../modules/submissions/challenge.js";
-import { recordTerminalVerdict } from "../modules/submissions/verdict.js";
+import { recordFinalizeFee, recordTerminalVerdict } from "../modules/submissions/verdict.js";
 import { isTransientError } from "./transient.js";
 
 /** The chain calls the indexer makes, gathered so the database-backed tests
@@ -588,10 +588,11 @@ export async function maybeEarlyFinalize(submissionRowId: string, chainSubmissio
   const record = await indexerChain.readSubmission(chainSubmissionId);
   if (!record || record.finalized || !consensusOutcome(record)) return;
 
-  const { status, txHash } = await indexerChain.finalizeOnChain(chainSubmissionId);
-  await recordTerminalVerdict(submissionRowId, status, txHash, undefined, {
+  const sent = await indexerChain.finalizeOnChain(chainSubmissionId);
+  await recordTerminalVerdict(submissionRowId, sent.status, sent.txHash, undefined, {
     readSubmission: indexerChain.readSubmission,
   });
+  await recordFinalizeFee(submissionRowId, sent);
 }
 
 /** Early finalizations the event loop started and has not seen finish, by
