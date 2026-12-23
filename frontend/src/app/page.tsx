@@ -265,11 +265,11 @@ export default async function HomePage() {
         </ol>
         <p className="mt-10 max-w-[65ch] text-sm leading-relaxed text-text-secondary">
           Then{" "}
-          <Link href="/submissions/new" className={linkClass}>
+          <Link href="/submissions/new" className={`${linkClass} underline`}>
             submit a piece of work
           </Link>{" "}
           and watch it get replayed, challenge someone else&apos;s from its page, or{" "}
-          <Link href="/reexecutors/register" className={linkClass}>
+          <Link href="/reexecutors/register" className={`${linkClass} underline`}>
             stake as a re-executor
           </Link>{" "}
           and run a worker of your own. The minimum stake is {formatUnits(config.min_stake_floor, asset.decimals, asset.symbol)}.

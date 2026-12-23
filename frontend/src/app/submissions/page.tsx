@@ -134,7 +134,7 @@ export default async function SubmissionsPage({
                     <div className="min-w-0">
                       <p className="font-mono text-sm">
                         #{s.chain_submission_id}
-                        <span className="ml-3 font-sans text-text-secondary">{s.escrow_ref}</span>
+                        <span className="ml-3 font-sans text-text-secondary">{truncateMiddle(s.escrow_ref, 8, 8)}</span>
                       </p>
                       <p className="mt-1 text-xs text-text-tertiary">
                         {s.task_type}, agent {truncateMiddle(s.agent_id, 4, 4)}, submitted{" "}

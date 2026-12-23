@@ -231,7 +231,7 @@ pnpm --filter @verity/reexecutor-agent start`;
                       The transaction may still be on-chain. Check your account on stellar.expert:{" "}
                       <ExternalLink
                         href={explorerUrl("account", account, config.network_passphrase)}
-                        className="text-accent underline-offset-2 hover:underline"
+                        className="text-accent underline underline-offset-2"
                       >
                         {account.slice(0, 6)}…{account.slice(-4)}
                       </ExternalLink>
@@ -289,7 +289,7 @@ pnpm --filter @verity/reexecutor-agent start`;
             See{" "}
             <ExternalLink
               href="https://github.com/DevQwinB/Verity/blob/main/reexecutor-agent/.env.example"
-              className="text-accent underline-offset-2 hover:underline"
+              className="text-accent underline underline-offset-2"
             >
               reexecutor-agent/.env.example
             </ExternalLink>{" "}

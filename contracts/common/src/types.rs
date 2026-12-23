@@ -31,6 +31,8 @@ pub enum Verdict {
 /// `Option<CustomEnum>` fields fail to derive their ScVal conversion in
 /// soroban-sdk 27's #[contracttype] macro for simple (data-less) enums, so a
 /// dedicated `None` variant is used as the "not yet set" sentinel instead.
+// Still the case in soroban-sdk 30.1.0. If a later release fixes it, removing
+// `None` changes the contract interface, so it needs a change of its own.
 ///
 /// `WindowElapsed` marks a verdict nobody actually established: the window
 /// closed without a bonded consensus. It is kept distinct from
