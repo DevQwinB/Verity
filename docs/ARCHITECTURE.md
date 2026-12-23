@@ -45,6 +45,11 @@ chain wins, and the backend should reconcile to it.
 | `zk-verifier-registry` | Deployed **empty** as the Phase 2 anchor. `escrow-gate` rejects the ZK resolution method outright, so nothing can report a ZK-verified result. Its admin role moves with the same `propose_admin` / `accept_admin` pair. |
 | `example-marketplace-escrow` | Reference escrow integration; no real external marketplace is integrated. `scripts/deploy_testnet.sh` deploys it alongside `escrow-gate`, and `escrow-honest` / `escrow-dishonest` in `backend/src/smoke/run.ts` exercise a payout and a refund. Binds submissions via `escrow_ref` encoded as a 32-byte value with the big-endian `u64` escrow ID in the final 8 bytes (`bytes[24..32]`). |
 
+EscrowGate v2, a separate contract that can also settle a challenge by a RISC
+Zero proof, is designed in
+[`PROOF_SETTLED_DISPUTES.md`](PROOF_SETTLED_DISPUTES.md). It is in review and
+not deployed; nothing above changes until it is.
+
 Rules that hold in the contract and must keep holding (PRD §8; the proptest
 model in `escrow-gate/src/test/proptest_model.rs` covers consensus):
 

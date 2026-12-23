@@ -76,6 +76,7 @@ and `backend/src/chain/canonical.ts`.
 | `scripts/` | Deploy, bootstrap, approve, bindings, dev runner, smoke test |
 | `docs/DEPLOY.md` | Running a public deployment from the container images |
 | `docs/MAINNET.md` | Mainnet readiness checklist and current blockers |
+| `docs/PROOF_SETTLED_DISPUTES.md` | Design for EscrowGate v2, which settles a challenge by a RISC Zero proof (in review, not deployed) |
 
 ## Run it
 
