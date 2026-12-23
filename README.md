@@ -469,11 +469,12 @@ keeps taking bonds in its own asset:
    challenger's bond and the challenge window from it. Nothing converts one
    into the other. The poster chooses both, so no price oracle is involved.
 2. The payee reads the escrow with `get_escrow(escrow_id)` and submits to
-   EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to the
-   escrow id: 32 bytes, all zero except the last 8, which hold the id
-   big-endian. Its bond is posted in the gate's asset, not in USDC. Through
-   this API, send those 32 bytes as 64 hex characters in `escrow_ref` (in the
-   dashboard, the escrow reference field): escrow `7` is 62 zeros then `07`.
+   EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to
+   what the marketplace's read-only `escrow_ref(escrow_id)` returns: 32 bytes,
+   the SHA-256 of the marketplace's own address and the escrow id, so it names
+   this escrow of this marketplace and no other. Its bond is posted in the
+   gate's asset, not in USDC. Through this API, send those 32 bytes as 64 hex
+   characters in `escrow_ref` (in the dashboard, the escrow reference field).
    A reference in that 32-byte hex form is committed as it is; any other string
    is committed as its SHA-256, which `release()` will not match.
 3. Once there is a verdict, anyone calls `release(escrow_id, submission_id)`.

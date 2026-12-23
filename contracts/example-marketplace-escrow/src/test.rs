@@ -89,7 +89,7 @@ fn create_escrow_and_submission(
     );
     let submission_id = setup.gate.submit(
         agent,
-        &crate::escrow_ref_for(&setup.e, escrow_id),
+        &setup.mkt.escrow_ref(&escrow_id),
         &(1000 * XLM),
         &TaskType::Deterministic,
         &BytesN::from_array(&setup.e, &[2u8; 32]),
@@ -131,7 +131,7 @@ fn release_pays_agent_only_after_gate_verifies() {
 
     let submission_id = gate.submit(
         &agent,
-        &crate::escrow_ref_for(&e, escrow_id),
+        &mkt.escrow_ref(&escrow_id),
         &(1000 * XLM),
         &TaskType::Deterministic,
         &BytesN::from_array(&e, &[2u8; 32]),
@@ -189,7 +189,7 @@ fn release_refunds_poster_when_gate_slashes() {
     );
     let submission_id = gate.submit(
         &agent,
-        &crate::escrow_ref_for(&e, escrow_id),
+        &mkt.escrow_ref(&escrow_id),
         &(1000 * XLM),
         &TaskType::Deterministic,
         &BytesN::from_array(&e, &[2u8; 32]),
@@ -340,7 +340,7 @@ fn release_rejects_submission_from_other_agent() {
     // agent must not release this escrow.
     let submission_id = gate.submit(
         &other_agent,
-        &crate::escrow_ref_for(&e, escrow_id),
+        &mkt.escrow_ref(&escrow_id),
         &(1000 * XLM),
         &TaskType::Deterministic,
         &BytesN::from_array(&e, &[2u8; 32]),
@@ -390,7 +390,7 @@ fn release_rejects_mismatched_escrow_value() {
     // escrow's amount.
     let submission_id = gate.submit(
         &payee,
-        &crate::escrow_ref_for(&e, escrow_id),
+        &mkt.escrow_ref(&escrow_id),
         &(10 * XLM),
         &TaskType::Deterministic,
         &BytesN::from_array(&e, &[2u8; 32]),
@@ -619,7 +619,7 @@ fn release_after_a_refund_is_a_no_op() {
     );
     let submission_id = setup.gate.submit(
         &agent,
-        &crate::escrow_ref_for(&setup.e, escrow_id),
+        &setup.mkt.escrow_ref(&escrow_id),
         &(1000 * XLM),
         &TaskType::Deterministic,
         &BytesN::from_array(&setup.e, &[2u8; 32]),
@@ -903,7 +903,7 @@ mod any_token {
     fn submit_for(setup: &TestSetup, agent: &Address, escrow_id: u64, escrow_value: i128) -> u64 {
         setup.gate.submit(
             agent,
-            &crate::escrow_ref_for(&setup.e, escrow_id),
+            &setup.mkt.escrow_ref(&escrow_id),
             &escrow_value,
             &TaskType::Deterministic,
             &BytesN::from_array(&setup.e, &[2u8; 32]),
@@ -1104,7 +1104,7 @@ mod any_token {
         let submit = |bond: i128| {
             setup.gate.try_submit(
                 &agent,
-                &crate::escrow_ref_for(&setup.e, escrow_id),
+                &setup.mkt.escrow_ref(&escrow_id),
                 &(1000 * XLM),
                 &TaskType::Deterministic,
                 &BytesN::from_array(&setup.e, &[2u8; 32]),
@@ -1347,4 +1347,66 @@ mod any_token {
         assert_eq!(refusing.balance(&poster), 250);
         assert_eq!(refusing.balance(&agent), 0);
     }
+}
+
+// ---- escrow_ref binds the marketplace instance (#492) ----
+
+#[test]
+fn escrow_ref_is_the_sha256_of_the_contract_address_and_the_id() {
+    use soroban_sdk::xdr::ToXdr;
+    let setup = setup();
+    let e = &setup.e;
+    for id in [0u64, 7, u64::MAX] {
+        let mut preimage = setup.mkt_id.clone().to_xdr(e);
+        preimage.extend_from_array(&id.to_be_bytes());
+        let expected: BytesN<32> = e.crypto().sha256(&preimage).to_bytes();
+        assert_eq!(setup.mkt.escrow_ref(&id), expected);
+    }
+    assert_ne!(setup.mkt.escrow_ref(&0), setup.mkt.escrow_ref(&1));
+}
+
+#[test]
+fn a_submission_made_for_one_marketplace_cannot_release_another() {
+    let setup = setup();
+    let e = &setup.e;
+    // A second marketplace instance on the same gate.
+    let other_id = e.register(ExampleMarketplaceEscrow, (setup.gate.address.clone(),));
+    let other = ExampleMarketplaceEscrowClient::new(e, &other_id);
+
+    // Escrow 0 in each, with the same poster, payee, token and value.
+    let poster = Address::generate(e);
+    let agent = Address::generate(e);
+    setup.token_admin.mint(&poster, &(2000 * XLM));
+    setup.token_admin.mint(&agent, &(1000 * XLM));
+    let deadline = far_deadline(e);
+    let token = &setup.token.address;
+    let in_a = setup.mkt.create_escrow(&poster, &agent, token, &(1000 * XLM), &(1000 * XLM), &deadline);
+    let in_b = other.create_escrow(&poster, &agent, token, &(1000 * XLM), &(1000 * XLM), &deadline);
+    assert_eq!((in_a, in_b), (0, 0));
+    assert_ne!(setup.mkt.escrow_ref(&0), other.escrow_ref(&0));
+
+    // One submission, made for escrow 0 of instance A, verified by the gate.
+    let submission_id = setup.gate.submit(
+        &agent,
+        &setup.mkt.escrow_ref(&in_a),
+        &(1000 * XLM),
+        &TaskType::Deterministic,
+        &BytesN::from_array(e, &[2u8; 32]),
+        &BytesN::from_array(e, &[3u8; 32]),
+        &(50 * XLM),
+    );
+    e.ledger().set_timestamp(e.ledger().timestamp() + 3601);
+    assert_eq!(setup.gate.finalize(&submission_id), Verdict::Verified);
+
+    // Instance B refuses it and moves nothing.
+    let agent_before = setup.token.balance(&agent);
+    assert_eq!(other.try_release(&in_b, &submission_id), Err(Ok(Error::SubmissionNotFound)));
+    assert_eq!(setup.token.balance(&agent), agent_before);
+    assert_eq!(setup.token.balance(&other_id), 1000 * XLM);
+    assert!(!other.get_escrow(&in_b).unwrap().released);
+
+    // Instance A, the one it was made for, pays out.
+    setup.mkt.release(&in_a, &submission_id);
+    assert_eq!(setup.token.balance(&agent), agent_before + 1000 * XLM);
+    assert_eq!(setup.token.balance(&setup.mkt_id), 0);
 }
