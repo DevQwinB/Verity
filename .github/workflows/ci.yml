@@ -27,8 +27,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: contracts
+      # soroban-sdk 30 refuses to build wasm with plain cargo: it needs stellar-cli 30 or newer.
+      - name: Install stellar-cli
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /usr/local/bin
+          stellar --version
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo build --locked --release --target wasm32v1-none -p escrow-gate -p zk-verifier-registry
+      - run: stellar contract build --locked
       - run: cargo test --locked
 
   typescript:
@@ -80,10 +85,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: contracts
-      # Pinned stellar-cli release (25.2.0); bump together with deliberate contract bindings regeneration.
+      # Pinned stellar-cli release (30.1.0), the same in every job; bump together with deliberate contract bindings regeneration.
       - name: Install stellar-cli
         run: |
-          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v25.2.0/stellar-cli-25.2.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /usr/local/bin
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /usr/local/bin
           stellar --version
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7

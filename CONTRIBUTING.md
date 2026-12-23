@@ -34,7 +34,7 @@ public issues; see [SECURITY.md](SECURITY.md).
 |---|---|---|
 | Node.js | 22.6+ (CI and `.nvmrc` use 22) | backend, agent, dashboard |
 | pnpm | 10 | workspace |
-| [stellar-cli](https://developers.stellar.org/docs/tools/cli) | current | deploying, bindings, identities |
+| [stellar-cli](https://developers.stellar.org/docs/tools/cli) | 30 or newer | building contracts, deploying, bindings, identities |
 | Rust | pinned by `contracts/rust-toolchain.toml` | contract work only |
 
 Docker is not required. Rust is only needed if you change or test contracts;
@@ -155,7 +155,7 @@ For contract changes also run `cargo fmt` and `cargo clippy` inside
    `backend/src/chain/generated/`). Commit the result.
 3. Refresh the interface snapshots in `deployments/interfaces/` with
    `scripts/export_interfaces.sh` (it needs the release wasm: run
-   `cargo build --release --target wasm32v1-none` in `contracts/` first) if
+   `stellar contract build` in `contracts/` first) if
    the PR changes a public entrypoint.
 4. Redeploy to your own deployment to try it
    (`VERITY_DEPLOYMENT=<name> scripts/deploy_testnet.sh --force`). Do not

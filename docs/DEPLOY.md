@@ -20,7 +20,7 @@ re-executor process.
 
 ## 1. Create the deployment (once, from your own machine)
 
-You need `stellar-cli` and Rust. Keys are created in your stellar-cli keystore
+You need `stellar-cli` 30 or newer and Rust. Keys are created in your stellar-cli keystore
 and never leave it except where you copy them in step 2.
 
 ```bash
