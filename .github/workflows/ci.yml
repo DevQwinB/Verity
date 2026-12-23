@@ -62,6 +62,10 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm --filter @verity/sdk test
       - run: pnpm --filter @verity/reexecutor-agent test
+      - name: Run database migrations
+        env:
+          DATABASE_URL: postgres://verity:verity@localhost:5432/verity
+        run: pnpm --filter @verity/db migrate
       - name: Run backend tests with environment
         env:
           SOROBAN_RPC_URL: https://soroban-testnet.stellar.org
