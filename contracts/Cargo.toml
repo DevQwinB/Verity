@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "common",
     "escrow-gate",
+    "escrow-gate-v2",
     "zk-verifier-registry",
     "example-marketplace-escrow",
 ]
