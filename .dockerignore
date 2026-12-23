@@ -1,14 +1,3 @@
-**/node_modules
-**/.next
-**/dist
-**/target
-.git
-**/*.tsbuildinfo
-**/.env
-**/.env.*
-!**/.env.example
-**/.env.local
-.pgdata
-.smoke-pgdata
-backend/.artifacts
-**/test_snapshots
+# Exclude e2e test files from Docker build
+e2e/
+playwright.config.ts
