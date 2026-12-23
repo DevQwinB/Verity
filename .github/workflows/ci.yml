@@ -28,7 +28,7 @@ jobs:
         with:
           workspaces: contracts
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo build --locked --release --target wasm32v1-none -p escrow-gate -p zk-verifier-registry
+      - run: cargo build --locked --release --target wasm32v1-none --workspace --exclude verity-common
       - run: cargo test --locked
 
   typescript:
@@ -141,7 +141,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Run shellcheck
-        run: shellcheck -x scripts/approve_reexecutor.sh scripts/bootstrap_reexecutors.sh scripts/check_migrations.sh scripts/deploy_testnet.sh scripts/dev.sh scripts/export_interfaces.sh scripts/generate_bindings.sh scripts/smoke.sh
+        run: shellcheck -x scripts/*.sh
 
   compose-config:
     name: Docker Compose config validation
@@ -235,7 +235,7 @@ jobs:
           docker compose logs --no-color | tee -a compose.log
       - name: Upload compose logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: compose-logs
           path: compose.log
