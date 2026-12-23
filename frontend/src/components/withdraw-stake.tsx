@@ -7,7 +7,7 @@ import { Button } from "./ui/button";
 import { LiveStatus } from "./live-status";
 import { buildStakeWithdrawal, relayReexecutorStake, ActionTimeoutError } from "../lib/client-api";
 import { assertWalletNetwork, signXdr, WalletError, wrongNetworkMessage } from "../lib/wallet";
-import { explorerUrl } from "../lib/config";
+import { explorerUrl, networkName } from "../lib/config";
 import { amountFieldError, formatUnits, parseXlmAmount, resolveBondAsset } from "../lib/format";
 import type { BondAsset } from "../lib/types";
 
@@ -100,7 +100,7 @@ export function WithdrawStake({
         : busy === "signing"
           ? "Awaiting signature in Freighter..."
           : busy === "relaying"
-            ? "Submitting to testnet..."
+            ? `Submitting to ${networkName(networkPassphrase)}...`
             : "Withdraw stake";
 
   return (

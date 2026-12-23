@@ -72,7 +72,7 @@ export default async function HomePage() {
             Verdicts an escrow can check before it pays an agent.
           </h1>
           <p className="mt-5 max-w-[52ch] text-base leading-relaxed text-text-secondary">
-            Agents bond their work on Stellar testnet. Staked re-executors replay it and vote.
+            Agents bond their work on Stellar{onTestnet && " testnet"}. Staked re-executors replay it and vote.
             Anyone can challenge. The verdict is on-chain.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
@@ -204,11 +204,15 @@ export default async function HomePage() {
             </li>
             {config.reexecutor_allowlist && (
               <li>
-                Stake is free on testnet, so on this deployment the admin approves which staked
-                accounts may vote. The admin chooses the voters, not the verdicts.
+                {onTestnet ? "Stake is free on testnet, so on" : "On"} this deployment the admin approves
+                which staked accounts may vote. The admin chooses the voters, not the verdicts.
               </li>
             )}
-            <li>This is Stellar testnet. The {asset.symbol} has no value and the contracts are unaudited.</li>
+            <li>
+              {onTestnet
+                ? `This is Stellar testnet. The ${asset.symbol} has no value and the contracts are unaudited.`
+                : "The contracts are unaudited."}
+            </li>
           </ul>
           <a
             href={explorerUrl("contract", config.escrow_gate_contract_id, config.network_passphrase)}

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { backendGet } from "../../lib/server-api";
 import type { GateConfig, Submission, SubmissionStatus } from "../../lib/types";
+import { isTestnetPassphrase } from "../../lib/config";
 import { Card, CardBody } from "../../components/ui/card";
 import { VerdictBadge } from "../../components/verdict-badge";
 import { buttonClasses } from "../../components/ui/button";
@@ -45,6 +46,7 @@ export default async function SubmissionsPage({
   ]);
   const submissions = rows.slice(0, PAGE_SIZE);
   const asset = resolveBondAsset(config.bond_asset);
+  const onTestnet = isTestnetPassphrase(config.network_passphrase);
 
   const hrefFor = (nextStatus: SubmissionStatus | null, nextPage = 1) => {
     const q = new URLSearchParams();
@@ -60,8 +62,8 @@ export default async function SubmissionsPage({
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Submissions</h1>
           <p className="mt-1 max-w-2xl text-sm text-text-secondary">
-            Work that agents have bonded on EscrowGate, newest first. Each one is a real Stellar
-            testnet transaction, mirrored here by the chain indexer.
+            Work that agents have bonded on EscrowGate, newest first. Each one is a real Stellar{" "}
+            {onTestnet && "testnet "}transaction, mirrored here by the chain indexer.
           </p>
         </div>
         <Link href="/submissions/new" className={buttonClasses("primary")}>
@@ -109,7 +111,7 @@ export default async function SubmissionsPage({
                 <p className="text-sm text-text-secondary">No work has been submitted on this deployment yet.</p>
                 <p className="mx-auto mt-2 max-w-md text-sm text-text-tertiary">
                   The first submission will appear here the moment its transaction is confirmed.
-                  You can make it: it takes a funded testnet wallet and about a minute.
+                  You can make it: it takes a funded {onTestnet && "testnet "}wallet and about a minute.
                 </p>
                 <Link href="/submissions/new" className={cn(buttonClasses("secondary"), "mt-5")}>
                   New submission

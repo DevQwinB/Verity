@@ -8,7 +8,7 @@ import { Button, buttonClasses } from "../../../components/ui/button";
 import { LiveStatus } from "../../../components/live-status";
 import { registerReexecutor, relayReexecutorStake, ActionTimeoutError } from "../../../lib/client-api";
 import { assertWalletNetwork, signXdr, WalletError, wrongNetworkMessage } from "../../../lib/wallet";
-import { NETWORK_PASSPHRASE, explorerUrl } from "../../../lib/config";
+import { NETWORK_PASSPHRASE, explorerUrl, isTestnetPassphrase, networkName } from "../../../lib/config";
 import {
   amountFieldError,
   formatUnits,
@@ -71,7 +71,7 @@ pnpm --filter @verity/reexecutor-agent start`;
         : status === "signing"
           ? "Awaiting signature in Freighter..."
           : status === "relaying"
-            ? "Submitting to testnet..."
+            ? `Submitting to ${networkName(config.network_passphrase)}...`
             : "Stake and register";
 
   async function handleRegister() {
@@ -125,7 +125,8 @@ pnpm --filter @verity/reexecutor-agent start`;
         <h1 className="mt-2 text-2xl font-semibold tracking-tight">Register as a re-executor</h1>
         <p className="mt-1 max-w-prose text-sm text-text-secondary">
           A re-executor stakes {asset.symbol} on EscrowGate, runs a worker that replays submitted work, and
-          votes on-chain on whether it matches. Staking is a real, signed testnet transaction; the
+          votes on-chain on whether it matches. Staking is a real, signed{" "}
+          {isTestnetPassphrase(config.network_passphrase) && "testnet "}transaction; the
           contract holds the stake.
         </p>
       </div>
@@ -168,7 +169,8 @@ pnpm --filter @verity/reexecutor-agent start`;
           {status === "done" && result ? (
             <div className="space-y-3 text-sm" role="status">
               <p className="text-status-verified">
-                Stake of {formatUnits(result.stake.toString(), asset.decimals, asset.symbol)} confirmed on testnet.
+                Stake of {formatUnits(result.stake.toString(), asset.decimals, asset.symbol)} confirmed on{" "}
+                {networkName(config.network_passphrase)}.
               </p>
               <p className="max-w-prose text-text-secondary">
                 {result.stake < floor
