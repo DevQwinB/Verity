@@ -1,68 +1,68 @@
-import { test, expect } from '@playwright/test';
-import AxeBuilder from '@axe-core/playwright';
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test } from "@playwright/test";
 
-const VIEWPORTS = [
-  { name: 'phone', width: 375, height: 812 },
-  { name: 'desktop', width: 1280, height: 800 },
+const id = (n: string) => `00000000-0000-4000-8000-00000000000${n}`;
+
+const ROUTES: Array<{ name: string; path: string; status?: number }> = [
+  { name: "home", path: "/" },
+  { name: "submissions", path: "/submissions" },
+  { name: "submission-pending", path: `/submissions/${id("1")}` },
+  { name: "submission-verified-by-default", path: `/submissions/${id("2")}` },
+  { name: "submission-slashed", path: `/submissions/${id("3")}` },
+  { name: "submission-challenged", path: `/submissions/${id("4")}` },
+  { name: "submission-new", path: "/submissions/new" },
+  { name: "reexecutors", path: "/reexecutors" },
+  { name: "reexecutor-detail", path: `/reexecutors/${id("a")}` },
+  { name: "reexecutor-register", path: "/reexecutors/register" },
+  { name: "challenges", path: "/challenges" },
+  { name: "reports", path: "/reports" },
+  { name: "taxonomy", path: "/taxonomy" },
+  { name: "not-found", path: "/no-such-page", status: 404 },
 ];
 
-const THEMES = ['light', 'dark'];
-
-const ROUTES = [
-  { path: '/', name: 'home' },
-  { path: '/submissions', name: 'submissions-list' },
-  { path: '/submissions/0192f0a0-0000-0000-0000-000000000001', name: 'submission-pending' },
-  { path: '/submissions/0192f0a0-0000-0000-0000-000000000002', name: 'submission-verified' },
-  { path: '/submissions/0192f0a0-0000-0000-0000-000000000003', name: 'submission-slashed' },
-  { path: '/submissions/new', name: 'submission-new' },
-  { path: '/reexecutors', name: 'reexecutors-list' },
-  { path: '/reexecutors/0192f0a0-0000-0000-0000-000000000001', name: 'reexecutor-detail' },
-  { path: '/reexecutors/register', name: 'reexecutor-register' },
-  { path: '/challenges', name: 'challenges' },
-  { path: '/reports', name: 'reports' },
-  { path: '/taxonomy', name: 'taxonomy' },
-  { path: '/404', name: 'not-found' },
-};
+const VIEWPORTS = [
+  { name: "phone", width: 375, height: 812 },
+  { name: "desktop", width: 1280, height: 800 },
+];
 
 for (const viewport of VIEWPORTS) {
-  for (const theme of THEMES) {
-    test.describe(`${viewport.name} / ${theme}`, () => {
-      test.use({ viewport: { width: viewport.width, height: viewport.height } });
-
-      test.beforeEach(async ({ page }) => {
-        await page.emulateMedia({ colorScheme: theme });
-      });
+  for (const theme of ["light", "dark"] as const) {
+    test.describe(`${viewport.name} ${theme}`, () => {
+      test.use({ viewport: { width: viewport.width, height: viewport.height }, colorScheme: theme });
 
       for (const route of ROUTES) {
-        test(`${route.name}`, async ({ page }) => {
-          await page.goto(route.path, { waitUntil: 'networkidle' });
-
-          // Check for console errors
-          const consoleErrors = [];
-          page.on('console', msg => {
-            if (msg.type() === 'error') consoleErrors.push(msg.text());
+        test(route.name, async ({ page }, testInfo) => {
+          const errors: string[] = [];
+          page.on("pageerror", (err) => errors.push(err.message));
+          page.on("console", (msg) => {
+            // Chromium logs the expected 404 of the not-found page itself.
+            if (msg.type() === "error" && route.status !== 404) errors.push(msg.text());
           });
 
-          // Check for horizontal overflow
-          const overflow = await page.evaluate(() => {
-            return document.documentElement.scrollWidth > window.innerWidth;
+          const response = await page.goto(route.path, { waitUntil: "networkidle" });
+          expect(response?.status()).toBe(route.status ?? 200);
+          // The error boundary answers 200, so check it did not take over.
+          await expect(page.getByText(/something went wrong/i)).toHaveCount(0);
+
+          const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          }));
+          expect(scrollWidth).toBeLessThanOrEqual(innerWidth);
+
+          const axe = await new AxeBuilder({ page }).analyze();
+          const serious = axe.violations
+            .filter((v) => v.impact === "serious" || v.impact === "critical")
+            .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
+          expect(serious).toEqual([]);
+          expect(errors).toEqual([]);
+
+          await testInfo.attach("screenshot", {
+            body: await page.screenshot({ fullPage: true }),
+            contentType: "image/png",
           });
-          expect(overflow).toBeFalsy();
-
-          // Run axe accessibility check
-          const axeResults = await new AxeBuilder({ page })
-            .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice'])
-            .analyze();
-
-          const seriousCriticalViolations = axeResults.violations.filter(
-            v => v.impact === 'serious' || v.impact === 'critical'
-          );
-          expect(seriousCriticalViolations).toHaveLength(0);
-
-          // Check for console errors
-          expect(consoleErrors).toHaveLength(0);
         });
-      });
+      }
     });
   }
-});
+}

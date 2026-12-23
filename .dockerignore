@@ -1,3 +1,18 @@
-# Exclude e2e test files from Docker build
-frontend/e2e/
+**/node_modules
+**/.next
+**/dist
+**/target
+.git
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+!**/.env.example
+**/.env.local
+.pgdata
+.smoke-pgdata
+backend/.artifacts
+**/test_snapshots
+frontend/e2e
 frontend/playwright.config.ts
+frontend/playwright-report
+frontend/test-results

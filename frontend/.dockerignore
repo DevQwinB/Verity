@@ -1,3 +1,0 @@
-# Exclude e2e test files from Docker build
-e2e/
-playwright.config.ts

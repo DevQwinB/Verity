@@ -27,28 +27,47 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: contracts
+      # soroban-sdk 30 refuses to build wasm with plain cargo: it needs stellar-cli 30 or newer.
+      - name: Install stellar-cli
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /usr/local/bin
+          stellar --version
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo build --locked --release --target wasm32v1-none -p escrow-gate -p zk-verifier-registry
+      - run: stellar contract build --locked
       - run: cargo test --locked
 
   typescript:
     name: TypeScript (typecheck, lint, build)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_USER: verity
-          POSTGRES_PASSWORD: verity
-          POSTGRES_DB: verity
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U verity -d verity"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The backend and the re-executor import the contract bindings' build output.
+      - run: pnpm --filter escrow-gate --filter zk-verifier-registry --filter @verity/sdk build
+      - run: pnpm typecheck
+      - run: pnpm --filter @verity/sdk test
+      - run: pnpm --filter @verity/reexecutor-agent test
+      - run: pnpm --filter @verity/backend test
+      - run: VERITY_DB_TESTS=1 pnpm --filter @verity/backend test
+      - run: pnpm --filter @verity/frontend test
+      - run: pnpm lint
+      - run: pnpm --filter @verity/frontend build
+      - name: Verify backend start script
+        run: |
+          output=$(pnpm --filter @verity/backend start 2>&1 || true)
+          echo "$output"
+          echo "$output" | grep -q "Invalid environment configuration"
+
+  dashboard-e2e:
+    name: Dashboard in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -57,49 +76,15 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The backend and the re-executor import the contract bindings' build output.
       - run: pnpm --filter escrow-gate --filter zk-verifier-registry --filter @verity/sdk build
-      - run: pnpm typecheck
-      - run: pnpm --filter @verity/sdk test
-      - run: pnpm --filter @verity/reexecutor-agent test
-      - name: Run database migrations
-        env:
-          DATABASE_URL: postgres://verity:verity@localhost:5432/verity
-        run: pnpm --filter @verity/db migrate
-      - name: Run backend tests with environment
-        env:
-          SOROBAN_RPC_URL: https://soroban-testnet.stellar.org
-          NETWORK_PASSPHRASE: "Test SDF Network ; September 2015"
-          ESCROW_GATE_CONTRACT_ID: CBEPDNVYXQGWB5YUBXKJWYJA7OXTZW5LFLNO5JRRGE6Z6C5OSUZPCCEL
-          ZK_VERIFIER_REGISTRY_CONTRACT_ID: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM
-          BOND_ASSET_CONTRACT_ID: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
-          NATIVE_SAC_CONTRACT_ID: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
-          DATABASE_URL: postgres://verity:verity@localhost:5432/verity
-          KEEPER_SECRET_KEY: SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM
-          ATTESTATION_SIGNING_SECRET: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-          JWT_SECRET: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-          WEB_AUTH_DOMAIN: localhost:3001
-          HOME_DOMAIN: localhost
-        run: pnpm --filter @verity/backend test
-      - name: Run database migrations
-        run: pnpm --filter @verity/db migrate
-      - run: VERITY_DB_TESTS=1 pnpm --filter @verity/backend test
-      - run: pnpm --filter @verity/frontend test
-      - run: pnpm lint
-      - run: pnpm --filter @verity/frontend build
-      - name: Run Playwright and axe checks
-        uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @verity/frontend exec playwright install --with-deps chromium
-      - name: Run Playwright and axe checks
-        run: pnpm --filter @verity/frontend test:e2e
-        env:
-          E2E_FIXTURE_PORT: 3001
+      - run: pnpm --filter @verity/frontend test:e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dashboard-screenshots
+          path: frontend/playwright-report
+          retention-days: 7
 
   images:
     name: Container images build
@@ -122,15 +107,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: contracts
-      # Pinned stellar-cli release (25.2.0); bump together with deliberate contract bindings regeneration.
+      # Pinned stellar-cli release (30.1.0), the same in every job; bump together with deliberate contract bindings regeneration.
       - name: Install stellar-cli
         run: |
-          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v25.2.0/stellar-cli-25.2.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /usr/local/bin
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /usr/local/bin
           stellar --version
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Regenerate contract bindings
@@ -165,7 +150,7 @@ jobs:
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Run migrations check
@@ -183,7 +168,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Run shellcheck
-        run: shellcheck -x scripts/approve_reexecutor.sh scripts/bootstrap_reexecutors.sh scripts/check_migrations.sh scripts/deploy_testnet.sh scripts/dev.sh scripts/export_interfaces.sh scripts/generate_bindings.sh scripts/smoke.sh
+        run: shellcheck -x scripts/*.sh
 
   compose-config:
     name: Docker Compose config validation
@@ -215,7 +200,7 @@ jobs:
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 22
           cache: pnpm
       # Only to generate throwaway Stellar keys with the SDK the backend uses.
       - run: pnpm install --frozen-lockfile
@@ -277,7 +262,7 @@ jobs:
           docker compose logs --no-color | tee -a compose.log
       - name: Upload compose logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: compose-logs
           path: compose.log

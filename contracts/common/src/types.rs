@@ -31,6 +31,8 @@ pub enum Verdict {
 /// `Option<CustomEnum>` fields fail to derive their ScVal conversion in
 /// soroban-sdk 27's #[contracttype] macro for simple (data-less) enums, so a
 /// dedicated `None` variant is used as the "not yet set" sentinel instead.
+// Still the case in soroban-sdk 30.1.0. If a later release fixes it, removing
+// `None` changes the contract interface, so it needs a change of its own.
 ///
 /// `WindowElapsed` marks a verdict nobody actually established: the window
 /// closed without a bonded consensus. It is kept distinct from
@@ -153,4 +155,22 @@ pub struct ReexecutorInfo {
     /// Set by the admin through EscrowGate::set_reexecutor_approved. Only
     /// consulted while ConfigRecord::reexecutor_allowlist is on.
     pub approved: bool,
+}
+
+/// One re-executor's vote on one submission, as `EscrowGate::get_vote` reads
+/// it back from storage.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoteRecord {
+    /// How it voted: `true` if its replay matched the claimed output hash.
+    pub matched: bool,
+    /// The stake its vote was tallied with, fixed when it voted. A reward is
+    /// shared by this weight, and a later slash or top-up does not change it.
+    pub weight: i128,
+    /// Its attestation lock on this submission has been released.
+    pub released: bool,
+    /// It was slashed for a wrong vote on this submission.
+    pub slashed: bool,
+    /// The voter reward it has drawn for this submission so far.
+    pub reward_paid: i128,
 }
