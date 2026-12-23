@@ -81,11 +81,19 @@ jobs:
       - run: pnpm --filter @verity/frontend test
       - run: pnpm lint
       - run: pnpm --filter @verity/frontend build
-      - name: Verify backend start script
-        run: |
-          output=$(pnpm --filter @verity/backend start 2>&1 || true)
-          echo "$output"
-          echo "$output" | grep -q "Invalid environment configuration"
+      - name: Run Playwright and axe checks
+        uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @verity/frontend exec playwright install --with-deps chromium
+      - name: Run Playwright and axe checks
+        run: pnpm --filter @verity/frontend test:e2e
+        env:
+          E2E_FIXTURE_PORT: 3001
 
   images:
     name: Container images build

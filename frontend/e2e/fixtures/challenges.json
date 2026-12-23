@@ -1,0 +1,15 @@
+{
+  "challenges": [
+    {
+      "id": "0192f0a0-0000-0000-0000-000000000001",
+      "submission_id": "0192f0a0-0000-0000-0000-000000000001",
+      "challenger": "GDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+      "bond": "500000000",
+      "opened_at": 1700000000,
+      "resolution": null,
+      "resolution_method": null,
+      "created_at": "2024-01-01T00:00:00Z",
+      "updated_at": "2024-01-01T00:00:00Z"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "submission": {
+    "id": "0192f0a0-0000-0000-0000-000000000001",
+    "chain_submission_id": "1",
+    "status": "pending",
+    "agent": "GCMYPGUNGRHN7MI5WVPEDXLPEJ5SQLNP7X4B6YF4ZKGLJNJQPTBGUNEG",
+    "escrow_value": "10000000000",
+    "bond_amount": "500000000",
+    "task_type": "deterministic",
+    "submitted_at": 1700000000,
+    "challenge_window_s": 3600,
+    "verdict": "pending",
+    "finalized": false,
+    "match_votes": 0,
+    "mismatch_votes": 0,
+    "bonded_weight_matched": "0",
+    "bonded_weight_mismatched": "0",
+    "resolution_method": null,
+    "created_at": "2024-01-01T00:00:00Z",
+    "updated_at": "2024-01-01T00:00:00Z",
+    "agent_balance": "100000000000",
+    "challenges": [],
+    "attestations": []
+  }
+}

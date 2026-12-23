@@ -1,0 +1,22 @@
+{
+  "taxonomy": [
+    {
+      "id": "deterministic",
+      "label": "Deterministic",
+      "description": "Pure functions that produce the same output for the same input.",
+      "icon": "calculator"
+    },
+    {
+      "id": "retrieval",
+      "label": "Retrieval",
+      "description": "Tasks that fetch data from external sources.",
+      "icon": "globe"
+    },
+    {
+      "id": "unverifiable",
+      "label": "Unverifiable",
+      "description": "Tasks that cannot be verified on-chain.",
+      "icon": "alert-triangle"
+    }
+  ]
+}

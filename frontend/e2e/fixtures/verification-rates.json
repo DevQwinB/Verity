@@ -1,0 +1,24 @@
+{
+  "rates": [
+    {
+      "task_type": "deterministic",
+      "total": 100,
+      "verified": 95,
+      "slashed": 3,
+      "expired_unverified": 2,
+      "rate": "95.00%"
+    },
+    {
+      "task_type": "retrieval",
+      "total": 50,
+      "verified": 45,
+      "slashed": 3,
+      "expired_unverified": 2,
+      "rate": "90.00%"
+    }
+  ],
+  "summary": {
+    "total_submissions": 150,
+    "overall_rate": "93.33%"
+  }
+}
