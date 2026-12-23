@@ -74,7 +74,6 @@ jobs:
           done
       - name: Run backend tests with environment
         env:
-        env:
           SOROBAN_RPC_URL: https://soroban-testnet.stellar.org
           NETWORK_PASSPHRASE: "Test SDF Network ; September 2015"
           ESCROW_GATE_CONTRACT_ID: CBEPDNVYXQGWB5YUBXKJWYJA7OXTZW5LFLNO5JRRGE6Z6C5OSUZPCCEL
