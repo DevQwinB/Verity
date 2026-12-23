@@ -52,4 +52,7 @@ pub enum Error {
     VerifierNotRegistered = 50,
     VerifierAlreadyRegistered = 51,
     ProofRejected = 52,
+
+    // Marketplace escrow errors.
+    EscrowNotFound = 60,
 }

@@ -274,10 +274,17 @@ fn get_escrow_returns_record_and_none_for_unknown() {
 }
 
 #[test]
-fn release_unknown_escrow_returns_submission_not_found() {
+fn release_unknown_escrow_returns_escrow_not_found() {
     let setup = setup();
     let res = setup.mkt.try_release(&999u64, &0u64);
-    assert_eq!(res, Err(Ok(Error::SubmissionNotFound)));
+    assert_eq!(res, Err(Ok(Error::EscrowNotFound)));
+}
+
+#[test]
+fn refund_expired_unknown_escrow_returns_escrow_not_found() {
+    let setup = setup();
+    let res = setup.mkt.try_refund_expired(&999u64);
+    assert_eq!(res, Err(Ok(Error::EscrowNotFound)));
 }
 
 #[test]
