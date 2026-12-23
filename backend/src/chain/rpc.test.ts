@@ -11,6 +11,7 @@ import {
   Operation,
   StrKey,
   TransactionBuilder,
+  xdr,
 } from "@stellar/stellar-sdk";
 
 const GATE = StrKey.encodeContract(Buffer.alloc(32, 1));
@@ -29,8 +30,16 @@ Object.assign(process.env, {
   HOME_DOMAIN: "localhost",
 });
 
-const { parseGateCall, assertGateCall, assertSimulated, buildWithAccountCheck, checkNetwork, assertRpcNetwork } =
-  await import("./rpc.js");
+const {
+  parseGateCall,
+  assertGateCall,
+  assertSimulated,
+  buildWithAccountCheck,
+  checkNetwork,
+  assertRpcNetwork,
+  readFeeCharged,
+  server,
+} = await import("./rpc.js");
 const { contractErrorName } = await import("./actions.js");
 const { HttpError } = await import("../http-error.js");
 
@@ -600,4 +609,50 @@ describe("buildWithAccountCheck", () => {
       }
     );
   });
+});
+
+describe("readFeeCharged", () => {
+  // A testnet invocation that offered 10724611 stroops and was charged 627181.
+  const HASH = "c42e9311812507bbcee950164e2645ada1cb2ddd941989ecd81c5c33d9bf69ac";
+  const RESULT_XDR = "AAAAAAAJke0AAAAAAAAAAQAAAAAAAAAYAAAAACMDclURiQo2x+BhBnm3VnLg0L6jG9lAqGjT5v378796AAAAAA==";
+
+  /** Runs with getTransaction and console.warn replaced. */
+  async function read(getTransaction: (hash: string) => Promise<unknown>, timeoutMs?: number) {
+    const original = { getTransaction: server.getTransaction, warn: console.warn };
+    const warnings: string[] = [];
+    server.getTransaction = getTransaction as any;
+    console.warn = (message: string) => warnings.push(message);
+    try {
+      return { fee: await readFeeCharged(HASH, timeoutMs), warnings };
+    } finally {
+      server.getTransaction = original.getTransaction;
+      console.warn = original.warn;
+    }
+  }
+
+  it("reads the fee charged from a recorded result", async () => {
+    const asked: string[] = [];
+    const { fee, warnings } = await read(async (hash) => {
+      asked.push(hash);
+      return { status: "SUCCESS", resultXdr: xdr.TransactionResult.fromXDR(RESULT_XDR, "base64") };
+    });
+    assert.equal(fee, 627181n);
+    assert.deepEqual(asked, [HASH]);
+    assert.deepEqual(warnings, []);
+  });
+
+  const failures: Array<[string, () => Promise<unknown>, RegExp]> = [
+    ["the RPC fails", () => Promise.reject(new Error("ECONNREFUSED")), /ECONNREFUSED/],
+    ["the transaction is unknown", async () => ({ status: "NOT_FOUND" }), /does not have it/],
+    ["the RPC never answers", () => new Promise(() => {}), /no answer within 20 ms/],
+  ];
+  for (const [name, getTransaction, reason] of failures) {
+    it(`warns and gives null when ${name}`, async () => {
+      const { fee, warnings } = await read(getTransaction, 20);
+      assert.equal(fee, null);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], reason);
+      assert.ok(warnings[0].includes(HASH));
+    });
+  }
 });
