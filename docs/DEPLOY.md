@@ -244,9 +244,9 @@ window (about 7 days). The artifacts cannot be rebuilt from chain events at all;
 they are lost, function replay and retrieval checking will fail.
 
 **Monitoring keeper balance.** The keeper pays transaction fees for `finalize`,
-`resolve_challenge`, and `release_attestation_lock`. If the keeper account runs out of XLM, the scheduler
+`resolve_challenge`, `release_attestation_lock`, and `claim_voter_reward`. If the keeper account runs out of XLM, the scheduler
 fails to submit transactions and logs lines like `[scheduler] finalize failed`,
-`[scheduler] resolve_challenge failed`, or `[scheduler] settlement failed`
+`[scheduler] resolve_challenge failed`, `[scheduler] claim_voter_reward failed`, or `[scheduler] settlement failed`
 (visible with `docker compose logs backend`).
 
 Check the balance via Horizon:
