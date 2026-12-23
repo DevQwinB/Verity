@@ -222,6 +222,14 @@ fn market_and_minority_trade() -> impl Strategy<Value = (Market, Trade)> {
     })
 }
 
+/// A number with a fraction and an exponent, written as JSON text. The exponent
+/// stays below the largest that serde_json accepts.
+fn decimal() -> impl Strategy<Value = Value> {
+    (any::<i64>(), any::<u32>(), -300..=280i32).prop_map(|(whole, fraction, exponent)| {
+        serde_json::from_str(&format!("{whole}.{fraction}e{exponent}")).unwrap()
+    })
+}
+
 fn any_json() -> impl Strategy<Value = Value> {
     let text = vec(any::<char>(), 0..12).prop_map(String::from_iter);
     let leaf = prop_oneof![
@@ -229,7 +237,7 @@ fn any_json() -> impl Strategy<Value = Value> {
         any::<bool>().prop_map(Value::from),
         any::<u64>().prop_map(Value::from),
         any::<i64>().prop_map(Value::from),
-        any::<f64>().prop_map(Value::from),
+        decimal(),
         // Up to 20 digits, the longest amount allowed; most do not fit in 64 bits.
         (0..10u128.pow(20)).prop_map(|n| Value::from(n.to_string())),
         text.clone().prop_map(Value::from),

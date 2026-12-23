@@ -76,7 +76,8 @@ enum Replacement {
     Bool(bool),
     Unsigned(u64),
     Signed(i64),
-    Float(f64),
+    /// A number with a fraction and an exponent.
+    Decimal(i64, u32, i8),
     /// An amount, which may not fit in 64 bits.
     Amount(u128),
     /// An amount just past 64 bits, still within the 20 digits allowed.
@@ -93,7 +94,9 @@ impl From<Replacement> for Value {
             Replacement::Bool(b) => b.into(),
             Replacement::Unsigned(n) => n.into(),
             Replacement::Signed(n) => n.into(),
-            Replacement::Float(n) => n.into(),
+            Replacement::Decimal(whole, fraction, exponent) => {
+                serde_json::from_str(&format!("{whole}.{fraction}e{exponent}")).unwrap()
+            }
             Replacement::Amount(n) => n.to_string().into(),
             Replacement::AmountPastU64(n) => (u128::from(u64::MAX) + 1 + u128::from(n))
                 .to_string()

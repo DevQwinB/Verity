@@ -24,6 +24,8 @@ pub const MAX_TRADES: usize = 2000;
 pub const MAX_BPS: u64 = 10_000;
 const MAX_AMOUNT_DIGITS: usize = 20;
 const MAX_ASSET_LEN: usize = 12;
+/// Why the checked arithmetic in [`value`] always succeeds.
+const FITS: &str = "64-bit amounts and at most MAX_TRADES trades fit in u128";
 
 /// A validated input. The fields are private so that [`parse_input`] is the only
 /// way to make one, which is what lets [`value`] be infallible.
@@ -247,8 +249,10 @@ fn parse_amount(s: &str, name: &'static str) -> Result<u64, InputError> {
     s.parse().map_err(|_| InputError::Overflow(name))
 }
 
-/// Values the asset. Never panics: amounts are 64-bit and there are at most
-/// [`MAX_TRADES`] of them, so no `u128` sum or product below can overflow.
+/// Values the asset. Never panics: [`parse_input`] only accepts 64-bit amounts and
+/// at most [`MAX_TRADES`] trades, so no `u128` sum or product below can overflow.
+/// They are checked all the same, so that loosening those limits could never make
+/// a release build, the guest included, wrap to a wrong value.
 ///
 /// ```
 /// use verity_prover_core::valuation::{parse_input, value, Method};
@@ -278,7 +282,10 @@ pub fn value(input: &ValuationInput) -> ValuationOutput {
         .filter(|t| window.contains(&t.ts) && t.volume >= input.min_trade_volume)
         .copied()
         .collect();
-    let eligible_volume: u128 = eligible.iter().map(|t| u128::from(t.volume)).sum();
+    let eligible_volume = eligible
+        .iter()
+        .try_fold(0u128, |sum, t| sum.checked_add(u128::from(t.volume)))
+        .expect(FITS);
 
     // 2. Too little volume to trust: use the NAV. With `min_total_volume` = 0 the
     //    total can be 0, and zero volume has no weighted median either.
@@ -296,7 +303,9 @@ pub fn value(input: &ValuationInput) -> ValuationOutput {
     let nav = u128::from(input.nav);
     let bps = u128::from(input.max_nav_deviation_bps);
     let scale = u128::from(MAX_BPS);
-    let value = uncapped.clamp(nav * (scale - bps) / scale, nav * (scale + bps) / scale);
+    let low = scale.checked_sub(bps).and_then(|f| nav.checked_mul(f));
+    let high = scale.checked_add(bps).and_then(|f| nav.checked_mul(f));
+    let value = uncapped.clamp(low.expect(FITS) / scale, high.expect(FITS) / scale);
 
     ValuationOutput {
         asset: input.asset.clone(),
@@ -311,8 +320,10 @@ pub fn value(input: &ValuationInput) -> ValuationOutput {
 fn median_price(sorted: &[Trade], total: u128) -> u64 {
     let mut cumulative = 0u128;
     for trade in sorted {
-        cumulative += u128::from(trade.volume);
-        if cumulative * 2 >= total {
+        cumulative = cumulative
+            .checked_add(u128::from(trade.volume))
+            .expect(FITS);
+        if cumulative.checked_mul(2).expect(FITS) >= total {
             return trade.price;
         }
     }
