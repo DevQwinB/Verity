@@ -536,3 +536,77 @@ mod admin_transfer {
         }
     }
 }
+
+// ---- property: no proof is accepted for an unregistered system ----
+
+mod unregistered_systems {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// A valid `Symbol`: up to 32 of `[a-zA-Z0-9_]`.
+    const NAME: &str = "[a-zA-Z0-9_]{1,32}";
+
+    fn refused(client: &ZkVerifierRegistryClient, system: &str, id: u64, proof: &[u8]) -> bool {
+        let e = &client.env;
+        let res = client.try_verify_proof(&Symbol::new(e, system), &id, &Bytes::from_slice(e, proof));
+        matches!(res, Err(Ok(Error::VerifierNotRegistered)))
+    }
+
+    /// Registers `system` with the always-accept mock.
+    fn register_accepting<'a>(e: &'a Env, system: &str) -> (ZkVerifierRegistryClient<'a>, Address) {
+        let (client, admin) = setup(e);
+        let verifier = e.register(MockVerifier, ());
+        client.register_verifier(&admin, &Symbol::new(e, system), &verifier);
+        (client, admin)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn a_fresh_registry_refuses_every_system(
+            system in NAME,
+            id in any::<u64>(),
+            proof in prop::collection::vec(any::<u8>(), 0..512),
+        ) {
+            let e = Env::default();
+            let (client, _admin) = setup(&e);
+            prop_assert!(refused(&client, &system, id, &proof));
+        }
+
+        #[test]
+        fn registering_one_system_leaves_every_other_name_refused(
+            registered in NAME,
+            others in prop::collection::vec(NAME, 1..8),
+            id in any::<u64>(),
+            tail in prop::collection::vec(any::<u8>(), 0..511),
+        ) {
+            let e = Env::default();
+            let (client, _admin) = register_accepting(&e, &registered);
+            // A proof the registered mock accepts (first byte 1)...
+            let proof = [&[1u8][..], &tail[..]].concat();
+            let sym = Symbol::new(&e, &registered);
+            prop_assert!(client.verify_proof(&sym, &id, &Bytes::from_slice(&e, &proof)));
+            // ...is still refused under every other name.
+            for other in others.iter().filter(|o| **o != registered) {
+                prop_assert!(refused(&client, other, id, &proof));
+            }
+        }
+
+        #[test]
+        fn a_deregistered_system_is_refused(
+            registered in NAME,
+            id in any::<u64>(),
+            tail in prop::collection::vec(any::<u8>(), 0..511),
+        ) {
+            let e = Env::default();
+            let (client, admin) = register_accepting(&e, &registered);
+            let proof = [&[1u8][..], &tail[..]].concat();
+            let sym = Symbol::new(&e, &registered);
+            prop_assert!(client.verify_proof(&sym, &id, &Bytes::from_slice(&e, &proof)));
+
+            client.deregister_verifier(&admin, &sym);
+            prop_assert!(refused(&client, &registered, id, &proof));
+        }
+    }
+}

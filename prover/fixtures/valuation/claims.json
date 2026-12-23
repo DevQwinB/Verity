@@ -1,0 +1,25 @@
+{
+  "note": "SYNTHETIC. Placeholders: `value` and `output_hash` stay null until the guest computes them. The inflated claim is the spike price.",
+  "calm": {
+    "input": "calm.json",
+    "honest": {
+      "value": null,
+      "output_hash": null
+    },
+    "inflated": {
+      "value": "1050000000",
+      "output_hash": null
+    }
+  },
+  "spike": {
+    "input": "spike.json",
+    "honest": {
+      "value": null,
+      "output_hash": null
+    },
+    "inflated": {
+      "value": "1050000000",
+      "output_hash": null
+    }
+  }
+}

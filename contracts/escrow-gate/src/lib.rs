@@ -21,6 +21,13 @@ use verity_common::{
     SubmissionRecord, TaskType, Verdict,
 };
 
+// Read back with `stellar contract info meta --wasm <file>`. SEP-46 defines
+// no registry of meta keys and SEP-47 only `sep`, so these are Verity's own.
+// The name and version come from this crate's Cargo.toml.
+soroban_sdk::contractmeta!(key = "Description", val = "Verity EscrowGate: holds agent bonds and re-executor stakes, records submissions, replay votes and challenges, and settles each verdict");
+soroban_sdk::contractmeta!(key = "verity_contract", val = env!("CARGO_PKG_NAME"));
+soroban_sdk::contractmeta!(key = "verity_version", val = env!("CARGO_PKG_VERSION"));
+
 const MAX_BPS: i128 = 10_000;
 
 // Maximum allowed challenge window (7 days).
