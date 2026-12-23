@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, buttonClasses } from "./ui/button";
 import { canonicalJson } from "../lib/canonical";
+import { ScrollRegion } from "./ui/scroll-region";
 import {
   attestationFilename,
   verifyEd25519Signature,
@@ -91,12 +92,14 @@ export function AttestationCheck({
     <div className="space-y-3">
       <div>
         <p className="text-xs text-text-tertiary">Canonical JSON (exact signed bytes)</p>
-        <pre
+        <ScrollRegion
+          as="pre"
+          label="Canonical JSON"
           ref={canonicalRef}
           className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed text-text-secondary"
         >
           {attestation.canonical}
-        </pre>
+        </ScrollRegion>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">

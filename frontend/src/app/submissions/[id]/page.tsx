@@ -6,6 +6,7 @@ import { backendGet, backendGetOrNull } from "../../../lib/server-api";
 import type { Attestation, GateConfig, SubmissionDetail, ProofStatus } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
+import { ScrollRegion } from "../../../components/ui/scroll-region";
 import { VerdictBadge } from "../../../components/verdict-badge";
 import { AutoRefresh } from "../../../components/auto-refresh";
 import {
@@ -436,9 +437,13 @@ export default async function SubmissionDetailPage({
                 <span className="break-all font-mono text-xs text-text-secondary">{attestation.value.signature}</span>
               </Fact>
             </dl>
-            <pre className="max-h-64 overflow-auto rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed text-text-secondary">
+            <ScrollRegion
+              as="pre"
+              label="Signed attestation payload"
+              className="max-h-64 overflow-auto rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed text-text-secondary"
+            >
               {JSON.stringify(attestation.value.payload, null, 2)}
-            </pre>
+            </ScrollRegion>
             <AttestationCheck
               attestation={attestation.value}
               chainSubmissionId={submission.chain_submission_id}
@@ -532,9 +537,13 @@ function ArtifactBlock({
         <p className="mt-2 text-sm text-text-tertiary">Not stored on this deployment.</p>
       ) : (
         <>
-          <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed">
+          <ScrollRegion
+            as="pre"
+            label={`${label} artifact`}
+            className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed"
+          >
             {artifact.preview}
-          </pre>
+          </ScrollRegion>
           {artifact.truncated && (
             <p className="mt-2 text-xs text-text-tertiary">
               Shortened.{" "}
