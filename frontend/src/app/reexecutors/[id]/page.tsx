@@ -9,13 +9,14 @@ import { ReexecutorStatus, reexecutorStanding } from "../../../components/reexec
 import { CopyButton } from "../../../components/copy-button";
 import { Truncated } from "../../../components/truncated";
 import { WithdrawStake } from "../../../components/withdraw-stake";
+import { RelativeTime } from "../../../components/relative-time";
 import {
-  formatRelativeTime,
   formatUnits,
   resolveBondAsset,
   truncateMiddle,
 } from "../../../lib/format";
 import { explorerUrl } from "../../../lib/config";
+import { ExternalLink } from "@/components/ui/external-link";
 
 const loadReexecutorDetail = cache((id: string) =>
   backendGetOrNull<{ reexecutor: Reexecutor; slashing_events: SlashingEvent[] }>(
@@ -71,14 +72,12 @@ export default async function ReexecutorDetailPage({
             </h1>
             <CopyButton value={reexecutor.stellar_account} what="re-executor account" />
           </div>
-          <a
+          <ExternalLink
             href={explorerUrl("account", reexecutor.stellar_account, config.network_passphrase)}
-            target="_blank"
-            rel="noreferrer"
             className="text-xs text-accent underline-offset-2 hover:underline"
           >
             View account on stellar.expert
-          </a>
+          </ExternalLink>
         </div>
         <div className="flex max-w-xs flex-col items-end gap-1 text-right">
           <ReexecutorStatus reexecutor={reexecutor} allowlist={config.reexecutor_allowlist} />
@@ -104,8 +103,12 @@ export default async function ReexecutorDetailPage({
         />
         <Tile
           label="Last seen"
-          value={reexecutor.last_seen_at ? formatRelativeTime(reexecutor.last_seen_at) : "Never"}
-          hint={`Joined ${formatRelativeTime(reexecutor.joined_at)}`}
+          value={reexecutor.last_seen_at ? <RelativeTime iso={reexecutor.last_seen_at} /> : "Never"}
+          hint={
+            <>
+              Joined <RelativeTime iso={reexecutor.joined_at} />
+            </>
+          }
         />
       </div>
 
@@ -148,21 +151,19 @@ export default async function ReexecutorDetailPage({
                       )}
                       : {event.reason}
                     </p>
-                    <p className="text-xs text-text-tertiary">{formatRelativeTime(event.created_at)}</p>
+                    <p className="text-xs text-text-tertiary"><RelativeTime iso={event.created_at} /></p>
                   </div>
                   <div className="text-right">
                     <p className="font-mono text-status-slashed">
                       −{formatUnits(event.amount, asset.decimals, asset.symbol)}
                     </p>
                     {event.tx_hash && (
-                      <a
+                      <ExternalLink
                         href={explorerUrl("tx", event.tx_hash, config.network_passphrase)}
-                        target="_blank"
-                        rel="noreferrer"
                         className="text-xs text-accent underline-offset-2 hover:underline"
                       >
                         tx
-                      </a>
+                      </ExternalLink>
                     )}
                   </div>
                 </li>
@@ -175,7 +176,7 @@ export default async function ReexecutorDetailPage({
   );
 }
 
-function Tile({ label, value, hint }: { label: string; value: string; hint: string }) {
+function Tile({ label, value, hint }: { label: string; value: React.ReactNode; hint: React.ReactNode }) {
   return (
     <Card>
       <CardBody>

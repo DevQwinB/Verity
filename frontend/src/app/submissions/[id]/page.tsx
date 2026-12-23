@@ -1,16 +1,16 @@
-import { cache } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { backendGet, backendGetOrNull } from "../../../lib/server-api";
-import type { Attestation, GateConfig, SubmissionDetail, ProofStatus } from "../../../lib/types";
+import { parseProofStatus } from "../../../lib/proof";
+import type { Attestation, GateConfig, SubmissionDetail } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
 import { VerdictBadge } from "../../../components/verdict-badge";
 import { AutoRefresh } from "../../../components/auto-refresh";
 import {
+  truncateMiddle,
   formatDuration,
-  formatRelativeTime,
   recordedWindowDeadlineIso,
   formatUnits,
   resolveBondAsset,
@@ -21,25 +21,17 @@ import { OpenChallengeButton } from "../../../components/open-challenge-button";
 import { CopyButton } from "../../../components/copy-button";
 import { Truncated } from "../../../components/truncated";
 import { AttestationCheck } from "../../../components/attestation-check";
+import { RelativeTime } from "../../../components/relative-time";
 import { submissionFingerprint } from "../../../lib/submission-status";
 import { lastGood } from "../../../lib/last-good";
+import { loadSubmissionDetail } from "../../../lib/submission-detail";
+import { verdictSentence } from "../../../lib/share-card";
+import { describeVerdict } from "../../../lib/verdict";
 import { ARTIFACT_HASH, previewArtifact } from "../../../lib/artifact-cache";
 import { loadArtifact } from "../../../lib/artifacts";
-
-const loadSubmissionDetail = cache(async (id: string): Promise<SubmissionDetail | null> => {
-  try {
-    const detail = await backendGetOrNull<SubmissionDetail>(`/v1/submissions/${id}`);
-    if (detail) lastGood.submissions.keep(id, detail);
-    return detail;
-  } catch (err) {
-    // Next's own control-flow errors (dynamic rendering, redirects) must pass.
-    unstable_rethrow(err);
-    const kept = lastGood.submissions.get(id);
-    if (!kept) throw err;
-    console.error(`submission page: ${id} could not be read; rendering the last copy`, err);
-    return kept;
-  }
-});
+import { ExternalLink } from "@/components/ui/external-link";
+import { describeChallenge } from "../../../lib/challenge-outcome";
+import { GLOSSARY_ANCHORS } from "../../../lib/glossary";
 
 /** The deployment's rules are read on every render too, so a refresh needs a
  * stand-in for them as well. */
@@ -66,11 +58,19 @@ export async function generateMetadata({
     const { id } = await params;
     const detail = await loadSubmissionDetail(id);
     if (!detail) return { title: "Submission" };
-    const title =
-      detail.submission.chain_submission_id != null
-        ? `Submission #${detail.submission.chain_submission_id}`
-        : "Unsigned draft";
-    return { title };
+    const { submission, challenge } = detail;
+    if (submission.chain_submission_id == null) return { title: "Unsigned draft" };
+    const title = `Submission #${submission.chain_submission_id}`;
+    const description = verdictSentence(
+      describeVerdict(submission.status, submission.resolution_method, challenge !== null)
+    );
+    // The image comes from opengraph-image.tsx beside this file.
+    return {
+      title,
+      description,
+      openGraph: { type: "website", siteName: "Verity", title, description },
+      twitter: { card: "summary_large_image", title, description },
+    };
   } catch (err) {
     unstable_rethrow(err);
     return { title: "Submission" };
@@ -78,6 +78,16 @@ export async function generateMetadata({
 }
 
 const linkClass = "text-accent underline-offset-2 hover:underline";
+
+/** A small link from a section heading to its glossary entry. The hidden text
+ * names the topic, so a screen reader's list of links tells them apart. */
+function WhatIsThis({ anchor, topic }: { anchor: string; topic: string }) {
+  return (
+    <Link href={`/glossary#${anchor}`} className={`shrink-0 text-xs ${linkClass}`}>
+      What is this?<span className="sr-only"> {topic}, in the glossary</span>
+    </Link>
+  );
+}
 
 type ArtifactPreview = ReturnType<typeof previewArtifact> & { href: string };
 
@@ -121,7 +131,7 @@ export default async function SubmissionDetailPage({
   const isDraft = submission.chain_submission_id === null;
 
   const [proof, attestation, input, functionBody, output] = await Promise.all([
-    settle(`/v1/submissions/${id}/proof`, backendGetOrNull<ProofStatus>(`/v1/submissions/${id}/proof`)),
+    settle(`/v1/submissions/${id}/proof`, backendGetOrNull<unknown>(`/v1/submissions/${id}/proof`)),
     settle(
       `/v1/submissions/${id}/attestation`,
       detail.has_attestation
@@ -183,7 +193,7 @@ export default async function SubmissionDetailPage({
           value={formatUnits(submission.bond_amount, asset.decimals, asset.symbol)}
           mono
         />
-        <Stat label={isDraft ? "Drafted" : "Submitted"} value={formatRelativeTime(submission.submitted_at)} />
+        <Stat label={isDraft ? "Drafted" : "Submitted"} value={<RelativeTime iso={submission.submitted_at} />} />
         <Card>
           <CardBody>
             {isDraft ? (
@@ -201,9 +211,9 @@ export default async function SubmissionDetailPage({
 
       <dl className="grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
         <Fact label="Agent">
-          <a href={explorerUrl("account", submission.agent_id, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+          <ExternalLink href={explorerUrl("account", submission.agent_id, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
             <Truncated value={submission.agent_id} head={8} tail={8} label="Agent account" />
-          </a>
+          </ExternalLink>
         </Fact>
         {submission.escrow_value && (
           <Fact label="Declared escrow value">
@@ -215,9 +225,9 @@ export default async function SubmissionDetailPage({
         {submission.chain_tx_hash && submission.chain_submission_id && (
           <Fact label="Submit transaction">
             <div className="flex flex-wrap items-center gap-2">
-              <a href={explorerUrl("tx", submission.chain_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+              <ExternalLink href={explorerUrl("tx", submission.chain_tx_hash, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
                 <Truncated value={submission.chain_tx_hash} head={8} tail={8} label="Submit transaction" />
-              </a>
+              </ExternalLink>
               <CopyButton value={submission.chain_tx_hash} what="submit transaction hash" />
             </div>
           </Fact>
@@ -225,9 +235,9 @@ export default async function SubmissionDetailPage({
         {submission.finalize_tx_hash && (
           <Fact label="Finalize transaction">
             <div className="flex flex-wrap items-center gap-2">
-              <a href={explorerUrl("tx", submission.finalize_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+              <ExternalLink href={explorerUrl("tx", submission.finalize_tx_hash, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
                 <Truncated value={submission.finalize_tx_hash} head={8} tail={8} label="Finalize transaction" />
-              </a>
+              </ExternalLink>
               <CopyButton value={submission.finalize_tx_hash} what="finalize transaction hash" />
             </div>
           </Fact>
@@ -272,7 +282,10 @@ export default async function SubmissionDetailPage({
 
       <Card>
         <CardHeader>
-          <h2 className="font-medium">Replay attestations</h2>
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-medium">Replay attestations</h2>
+            <WhatIsThis anchor={GLOSSARY_ANCHORS.attestation} topic="replay attestations" />
+          </div>
           {replays.length > 0 && (
             <p className="mt-1 text-xs text-text-tertiary">
               {votes.length} of {replays.length} assigned re-executor{replays.length === 1 ? "" : "s"} voted on-chain.
@@ -308,14 +321,14 @@ export default async function SubmissionDetailPage({
                       </span>
                     )}
                     {r.slash_tx_hash && (
-                      <a href={explorerUrl("tx", r.slash_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className="text-xs text-status-slashed underline-offset-2 hover:underline">
+                      <ExternalLink href={explorerUrl("tx", r.slash_tx_hash, networkPassphrase)} className="text-xs text-status-slashed underline-offset-2 hover:underline">
                         slashed
-                      </a>
+                      </ExternalLink>
                     )}
                     {r.tx_hash && (
-                      <a href={explorerUrl("tx", r.tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
+                      <ExternalLink href={explorerUrl("tx", r.tx_hash, networkPassphrase)} className={`text-xs ${linkClass}`}>
                         vote tx
-                      </a>
+                      </ExternalLink>
                     )}
                   </div>
                 </li>
@@ -373,34 +386,29 @@ export default async function SubmissionDetailPage({
 
       <Card>
         <CardHeader>
-          <h2 className="font-medium">Challenge</h2>
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-medium">Challenge</h2>
+            <WhatIsThis anchor={GLOSSARY_ANCHORS.challenge} topic="challenges" />
+          </div>
         </CardHeader>
         <CardBody className="space-y-3">
           {challenge ? (
             <div className="space-y-2 text-sm">
               <p>
-                <a href={explorerUrl("account", challenge.challenger_account, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+                <ExternalLink href={explorerUrl("account", challenge.challenger_account, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
                   <Truncated value={challenge.challenger_account} label="Challenger account" />
-                </a>{" "}
+                </ExternalLink>{" "}
                 bonded{" "}
                 <span className="font-mono">
                   {formatUnits(challenge.challenger_bond, asset.decimals, asset.symbol)}
                 </span>{" "}
-                against this submission {formatRelativeTime(challenge.opened_at)}.
+                against this submission <RelativeTime iso={challenge.opened_at} />.
               </p>
-              <p className="text-text-secondary">
-                {challenge.resolution === "upheld"
-                  ? "Upheld by bonded re-execution consensus: the work was found wrong. The challenger got their bond back plus a share of the agent's."
-                  : challenge.resolution === "rejected"
-                    ? "Rejected by bonded re-execution consensus: the work was found right. The challenger's bond went to the agent."
-                    : challenge.resolved_at
-                      ? "Expired: re-executors did not reach a consensus within a further window. Both bonds were returned."
-                      : "Open. It resolves when a quorum of re-executors reaches consensus, or expires one window after it was opened."}
-              </p>
+              <p className="text-text-secondary">{describeChallenge(challenge).detail}</p>
               {challenge.chain_tx_hash && (
-                <a href={explorerUrl("tx", challenge.chain_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
+                <ExternalLink href={explorerUrl("tx", challenge.chain_tx_hash, networkPassphrase)} className={`text-xs ${linkClass}`}>
                   View challenge transaction
-                </a>
+                </ExternalLink>
               )}
             </div>
           ) : !submission.chain_submission_id ? (
@@ -437,9 +445,9 @@ export default async function SubmissionDetailPage({
             <dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2">
               {attestation.value.signer && (
                 <Fact label="Signer">
-                  <a href={explorerUrl("account", attestation.value.signer, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+                  <ExternalLink href={explorerUrl("account", attestation.value.signer, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
                     <Truncated value={attestation.value.signer} head={8} tail={8} label="Signer account" />
-                  </a>
+                  </ExternalLink>
                 </Fact>
               )}
               <Fact label="Signature (ed25519, base64)">
@@ -472,18 +480,16 @@ export default async function SubmissionDetailPage({
 
       <Card>
         <CardHeader>
-          <h2 className="font-medium">Proof status</h2>
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-medium">Proof status</h2>
+            <WhatIsThis anchor={GLOSSARY_ANCHORS.proof} topic="proofs of re-execution" />
+          </div>
         </CardHeader>
         <CardBody>
           {!proof.ok ? (
             <p className="max-w-prose text-sm text-text-tertiary">Proof status could not be loaded right now.</p>
-          ) : proof.value?.available ? (
-            <p className="text-sm text-status-verified">A ZK proof artifact is available.</p>
           ) : (
-            <p className="max-w-prose text-sm text-text-secondary">
-              {proof.value?.reason ??
-                "ZK proving is not active in Phase 1. Verdicts come from bonded re-execution, not cryptographic proof."}
-            </p>
+            <ProofRecord json={proof.value} passphrase={networkPassphrase} />
           )}
         </CardBody>
       </Card>
@@ -491,7 +497,85 @@ export default async function SubmissionDetailPage({
   );
 }
 
-function StatBody({ label, value, mono, capitalize }: { label: string; value: string; mono?: boolean; capitalize?: boolean }) {
+function ProofRecord({ json, passphrase }: { json: unknown; passphrase: string }) {
+  // A 404 arrives as null: nothing is recorded.
+  const proof = json === null ? ({ kind: "none", reason: null } as const) : parseProofStatus(json);
+
+  if (proof.kind === "unknown") {
+    console.error("Unrecognised proof status response:", json);
+    return <p className="max-w-prose text-sm text-text-tertiary">Proof status could not be read.</p>;
+  }
+  if (proof.kind === "none") {
+    return (
+      <p className="max-w-prose text-sm text-text-secondary">
+        {proof.reason ??
+          "ZK proving is not active in Phase 1. Verdicts come from bonded re-execution, not cryptographic proof."}
+      </p>
+    );
+  }
+
+  const link = "text-accent underline-offset-2 hover:underline";
+  const ms = proof.proving_time_ms;
+  return (
+    <div className="space-y-3 text-sm">
+      <p className={proof.verified_onchain === true ? "text-status-verified" : "text-text-secondary"}>
+        {proof.verified_onchain === true ? "Checked on-chain" : "Recorded, not verified on-chain"}
+      </p>
+      <dl className="grid gap-x-6 gap-y-1 text-text-secondary sm:grid-cols-[max-content_1fr]">
+        {proof.proof_system && (
+          <>
+            <dt className="text-text-tertiary">Proof system</dt>
+            <dd>{proof.proof_system}</dd>
+          </>
+        )}
+        {proof.verifier_contract && (
+          <>
+            <dt className="text-text-tertiary">Verifier contract</dt>
+            <dd>
+              <a
+                href={explorerUrl("contract", proof.verifier_contract, passphrase)}
+                target="_blank"
+                rel="noreferrer"
+                className={`font-mono ${link}`}
+              >
+                {truncateMiddle(proof.verifier_contract, 6, 6)}
+              </a>
+            </dd>
+          </>
+        )}
+        {proof.tx_hash && (
+          <>
+            <dt className="text-text-tertiary">Transaction</dt>
+            <dd>
+              <a
+                href={explorerUrl("tx", proof.tx_hash, passphrase)}
+                target="_blank"
+                rel="noreferrer"
+                className={`font-mono ${link}`}
+              >
+                {truncateMiddle(proof.tx_hash, 6, 6)}
+              </a>
+            </dd>
+          </>
+        )}
+        {ms !== null && (
+          <>
+            <dt className="text-text-tertiary">Proving time</dt>
+            <dd className="tabular-nums">{ms < 1000 ? `${ms} ms` : formatDuration(Math.round(ms / 1000))}</dd>
+          </>
+        )}
+        {proof.cost !== null && (
+          <>
+            <dt className="text-text-tertiary">Cost</dt>
+            <dd className="tabular-nums">{proof.cost}</dd>
+          </>
+        )}
+      </dl>
+    </div>
+  );
+}
+
+function StatBody({ label, value, mono, capitalize }: { label: string; value: React.ReactNode; mono?: boolean; capitalize?: boolean }) {
   return (
     <>
       <p className="text-xs uppercase tracking-wide text-text-tertiary">{label}</p>
@@ -500,7 +584,7 @@ function StatBody({ label, value, mono, capitalize }: { label: string; value: st
   );
 }
 
-function Stat(props: { label: string; value: string; mono?: boolean; capitalize?: boolean }) {
+function Stat(props: { label: string; value: React.ReactNode; mono?: boolean; capitalize?: boolean }) {
   return (
     <Card>
       <CardBody>
@@ -557,9 +641,9 @@ function ArtifactBlock({
           {artifact.truncated && (
             <p className="mt-2 text-xs text-text-tertiary">
               Shortened.{" "}
-              <a href={artifact.href} target="_blank" rel="noreferrer" className={linkClass}>
+              <ExternalLink href={artifact.href} className={linkClass}>
                 Show all ({Math.ceil(artifact.bytes / 1024)} KB)
-              </a>
+              </ExternalLink>
             </p>
           )}
         </>
