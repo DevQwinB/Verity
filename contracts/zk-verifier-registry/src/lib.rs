@@ -195,6 +195,15 @@ impl ZkVerifierRegistry {
             .has(&DataKey::Verifier(proof_system))
     }
 
+    /// The verifier contract registered for `proof_system`, or `None` for a
+    /// name never registered or since deregistered. Read-only, and needs no
+    /// auth: it is the address `verify_proof` would call.
+    pub fn get_verifier(e: Env, proof_system: Symbol) -> Option<Address> {
+        e.storage()
+            .instance()
+            .get(&DataKey::Verifier(proof_system))
+    }
+
     pub fn list_verifiers(e: Env) -> Vec<Symbol> {
         e.storage()
             .instance()
