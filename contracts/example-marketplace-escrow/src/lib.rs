@@ -17,6 +17,13 @@ use events::{EscrowCreated, EscrowRefunded, EscrowReleased};
 use soroban_sdk::{contract, contractimpl, contracttype, Address, BytesN, Env};
 use verity_common::{Error, SubmissionRecord, Verdict};
 
+// Read back with `stellar contract info meta --wasm <file>`. SEP-46 defines
+// no registry of meta keys and SEP-47 only `sep`, so these are Verity's own.
+// The name and version come from this crate's Cargo.toml.
+soroban_sdk::contractmeta!(key = "Description", val = "Verity example marketplace escrow: holds a bounty and pays it only on EscrowGate's verdict");
+soroban_sdk::contractmeta!(key = "verity_contract", val = env!("CARGO_PKG_NAME"));
+soroban_sdk::contractmeta!(key = "verity_version", val = env!("CARGO_PKG_VERSION"));
+
 /// The longest challenge window `EscrowGate` accepts (`MAX_WINDOW_S` in
 /// contracts/escrow-gate/src/lib.rs): 7 days. Duplicated rather than shared,
 /// because depending on the `escrow-gate` crate at runtime would link its

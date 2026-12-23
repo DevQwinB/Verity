@@ -435,6 +435,15 @@ configured by its constructor in the same transaction that deploys it. If the
 interface changes, regenerate the TypeScript bindings under
 `backend/src/chain/generated/` with `scripts/generate_bindings.sh`.
 
+Each release wasm carries the contract's name and version from its crate's
+`Cargo.toml` (`verity_contract`, `verity_version`) and a `Description`, as
+contract metadata. Metadata is not part of the interface, so it leaves the
+bindings unchanged. To read it back:
+
+```bash
+stellar contract info meta --wasm contracts/target/wasm32v1-none/release/escrow_gate.wasm
+```
+
 The admin (the deploying account, until it hands the role on) can change the
 configuration future submissions use, and decides which staked accounts may
 vote while `reexecutor_allowlist` is on. It cannot set, change or override a
