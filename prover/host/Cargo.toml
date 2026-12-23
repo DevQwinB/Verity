@@ -11,8 +11,11 @@ clap = { version = "4", features = ["derive"] }
 hex = "0.4"
 risc0-zkvm = { workspace = true, features = ["client", "std"] }
 serde_json = "1"
+verity-prover-core = { path = "../core" }
 verity-prover-methods = { path = "../methods" }
 
 [dev-dependencies]
 sha2 = "0.10"
 hex = "0.4"
+serde_json = "1"
+tempfile = "3"
