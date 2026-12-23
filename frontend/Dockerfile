@@ -18,6 +18,8 @@ RUN --mount=type=cache,id=verity-pnpm-store,target=/pnpm-store \
       --config.fetch-retries=5 --config.fetch-timeout=120000 \
       --filter @verity/frontend...
 COPY frontend frontend
+# Exclude e2e test files from build
+RUN rm -rf frontend/e2e
 # NEXT_PUBLIC_* values are compiled into the client bundle, so the network
 # the wallet must be on is fixed when the image is built, not when it starts.
 ARG NEXT_PUBLIC_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
