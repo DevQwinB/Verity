@@ -8,6 +8,13 @@ use events::{
 use soroban_sdk::{contract, contractimpl, contracttype, vec, Address, Bytes, Env, IntoVal, Symbol, Vec};
 use verity_common::Error;
 
+// Read back with `stellar contract info meta --wasm <file>`. SEP-46 defines
+// no registry of meta keys and SEP-47 only `sep`, so these are Verity's own.
+// The name and version come from this crate's Cargo.toml.
+soroban_sdk::contractmeta!(key = "Description", val = "Verity ZkVerifierRegistry: maps a proof system to the verifier contract that checks its proofs");
+soroban_sdk::contractmeta!(key = "verity_contract", val = env!("CARGO_PKG_NAME"));
+soroban_sdk::contractmeta!(key = "verity_version", val = env!("CARGO_PKG_VERSION"));
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
