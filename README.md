@@ -461,13 +461,17 @@ Each escrow names its own SEP-41 token, so a bounty can be held in USDC while Es
 keeps taking bonds in its own asset:
 
 1. The poster calls
-   `create_escrow(poster, payee, token, amount, escrow_value, deadline)`.
+   `create_escrow(poster, payee, token, amount, escrow_value, input_hash, deadline)`.
    `token` and `amount` are the payment: for 250 USDC, the USDC asset contract
    and `2_500_000_000` (a classic asset has seven decimals). `escrow_value` is
    not a payment. It is the value the payee must declare to EscrowGate for this
    job, in the gate's bond asset, and the gate sizes the agent's bond, a
    challenger's bond and the challenge window from it. Nothing converts one
    into the other. The poster chooses both, so no price oracle is involved.
+   `input_hash` is optional. Set to the `input_hash` an EscrowGate submission
+   records for the input the work must be done on, it pins that input: `release()` refuses a submission whose
+   `input_hash` differs (`EscrowInputMismatch`), even one that verified.
+   `None` accepts any input, for a poster who does not know it in advance.
 2. The payee reads the escrow with `get_escrow(escrow_id)` and submits to
    EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to the
    escrow id: 32 bytes, all zero except the last 8, which hold the id
@@ -477,8 +481,8 @@ keeps taking bonds in its own asset:
    A reference in that 32-byte hex form is committed as it is; any other string
    is committed as its SHA-256, which `release()` will not match.
 3. Once there is a verdict, anyone calls `release(escrow_id, submission_id)`.
-   It refuses a submission by another agent, for another escrow, or declaring
-   another `escrow_value`. `verified` pays the `amount` of `token` to the payee;
+   It refuses a submission by another agent, for another escrow, declaring
+   another `escrow_value`, or on another input than a pinned one. `verified` pays the `amount` of `token` to the payee;
    `slashed` and `expired_unverified` return it to the poster.
 
 `deadline` is a ledger timestamp and must be in the future. `release()` keeps
