@@ -305,7 +305,18 @@ async function main() {
       console.error(`${tag} poll failed, will retry:`, (err as Error).message);
     },
   });
-  if (!stopping.signal.aborted) return;
+  if (!stopping.signal.aborted) {
+    // --once runs from cron or CI, where the exit code is all anyone sees: an
+    // assignment that failed or was postponed in that poll fails the run.
+    const failed = once ? worker.failedInLastPoll() : [];
+    if (failed.length > 0) {
+      console.error(
+        `${tag} --once: ${failed.length} assignment(s) failed or were postponed, not voted: submission #${failed.join(", #")}`
+      );
+      process.exitCode = 1;
+    }
+    return;
+  }
   worker.stop();
   if (!finished) {
     const busy = worker.inProgress();

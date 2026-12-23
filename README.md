@@ -263,6 +263,20 @@ abandon; it is picked up again after a restart. A second signal exits at once wi
 Allow more than 25 s for the container to stop: `docker-compose.yml` sets
 `stop_grace_period: 30s`, and with `docker run` pass `--stop-timeout 30` (as above).
 
+### One poll (`--once`)
+
+With `--once` the worker polls for assignments once, works through them and exits, for a cron
+job or a CI check. It exits `0` when there was nothing to do or every assignment was voted or
+needed no vote. It exits `1` when the poll itself failed, or when any assignment failed or was
+postponed for a retry (an inconclusive retrieval included). In that case its last line names
+those submissions:
+
+```text
+[reexecutor GABC1234] --once: 1 assignment(s) failed or were postponed, not voted: submission #7
+```
+
+The long-running mode is unchanged: failed assignments are logged and retried with backoff.
+
 ### Health and metrics
 
 With `METRICS_PORT` set, the worker serves two endpoints:

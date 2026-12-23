@@ -135,6 +135,10 @@ export interface ReexecutorWorker {
   sync: () => Promise<ReexecutorSyncRow>;
   resync: () => Promise<ReexecutorSyncRow | null>;
   pollOnce: () => Promise<void>;
+  /** Submissions whose assignment failed or was postponed in the latest
+   * `pollOnce` (an inconclusive retrieval included), in the order they failed.
+   * Each is retried on a later poll. */
+  failedInLastPoll: () => string[];
   /** Submissions being worked on right now. */
   inProgress: () => string[];
   beat: () => Promise<void>;
@@ -474,6 +478,7 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
 
   function failed(id: string, err: unknown) {
     postpone(id, err);
+    failedThisPoll.add(id);
     log.error(`${tag}   assignment #${id} failed, will retry:`, (err as Error).message);
   }
 
@@ -525,7 +530,11 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     await Promise.all(Array.from({ length: Math.max(1, Math.floor(replayConcurrency)) }, lane));
   }
 
+  /** Reset at the start of every poll; read by `--once` to set the exit code. */
+  let failedThisPoll = new Set<string>();
+
   async function pollOnce() {
+    failedThisPoll = new Set();
     // While voting is blocked, skip the assignment poll as well as the
     // heartbeat so the backend does not keep refreshing last_seen_at and
     // handing quorum seats to a worker that cannot cast a vote.
@@ -616,6 +625,7 @@ export function createWorker(options: WorkerOptions): ReexecutorWorker {
     sync,
     resync,
     pollOnce,
+    failedInLastPoll: () => [...failedThisPoll],
     inProgress: () => [...running],
     beat,
     startHeartbeat: ensureHeartbeat,
