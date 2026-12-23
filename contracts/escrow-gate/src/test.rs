@@ -4384,3 +4384,111 @@ fn releasing_a_correct_voters_lock_publishes_no_slash() {
     );
     assert_eq!(w.client.reexecutor_info(&right1).unwrap().stake_amount, 600 * XLM);
 }
+
+mod get_vote {
+    use super::*;
+    use verity_common::VoteRecord;
+
+    /// Registers a re-executor with `stake` and has it vote on `id`.
+    fn vote(w: &World, id: u64, stake: i128, matched: bool) -> Address {
+        let rex = Address::generate(&w.e);
+        fund(w, &rex, stake);
+        w.client.register_reexecutor(&rex, &stake);
+        let hash = BytesN::from_array(&w.e, &[if matched { 3u8 } else { 9u8 }; 32]);
+        w.client.attest_replay(&rex, &id, &hash, &matched);
+        rex
+    }
+
+    fn record(
+        matched: bool,
+        weight: i128,
+        released: bool,
+        slashed: bool,
+        reward_paid: i128,
+    ) -> Option<VoteRecord> {
+        Some(VoteRecord { matched, weight, released, slashed, reward_paid })
+    }
+
+    #[test]
+    fn is_none_for_an_account_that_never_voted() {
+        let e = Env::default();
+        let w = setup(&e);
+        let id = submit_default(&w, &Address::generate(&e));
+        let voter = vote(&w, id, 600 * XLM, true);
+        let bystander = Address::generate(&e);
+        register_rex(&w, &bystander);
+
+        assert_eq!(w.client.get_vote(&id, &bystander), None);
+        assert_eq!(w.client.get_vote(&(id + 1), &voter), None);
+        assert!(w.client.get_vote(&id, &voter).is_some());
+    }
+
+    #[test]
+    fn holds_the_vote_and_its_weight_right_after_attest_replay() {
+        let e = Env::default();
+        let w = setup(&e);
+        let id = submit_default(&w, &Address::generate(&e));
+        let yes = vote(&w, id, 600 * XLM, true);
+        let no = vote(&w, id, 750 * XLM, false);
+
+        assert_eq!(w.client.get_vote(&id, &yes), record(true, 600 * XLM, false, false, 0));
+        assert_eq!(w.client.get_vote(&id, &no), record(false, 750 * XLM, false, false, 0));
+    }
+
+    #[test]
+    fn release_attestation_lock_marks_a_wrong_voter_released_and_slashed() {
+        let e = Env::default();
+        let w = setup(&e);
+        let id = submit_default(&w, &Address::generate(&e));
+        let wrong = vote(&w, id, 600 * XLM, true);
+        let right = vote(&w, id, 600 * XLM, false);
+        let still_locked = vote(&w, id, 600 * XLM, false);
+        assert_eq!(w.client.finalize(&id), Verdict::Slashed);
+
+        w.client.release_attestation_lock(&id, &wrong);
+        w.client.release_attestation_lock(&id, &right);
+
+        // The slash takes 10% of the stake, but the vote keeps the weight it
+        // was tallied with.
+        assert_eq!(w.client.reexecutor_info(&wrong).unwrap().stake_amount, 540 * XLM);
+        assert_eq!(w.client.get_vote(&id, &wrong), record(true, 600 * XLM, true, true, 0));
+        assert_eq!(w.client.get_vote(&id, &right), record(false, 600 * XLM, true, false, 0));
+        assert_eq!(w.client.get_vote(&id, &still_locked), record(false, 600 * XLM, false, false, 0));
+    }
+
+    #[test]
+    fn reward_paid_follows_release_and_claim_voter_reward() {
+        let e = Env::default();
+        let w = setup_with(&e, ConfigRecord { voter_reward_bps: 1000, ..default_config() });
+        let id = submit_default(&w, &Address::generate(&e));
+        let early = vote(&w, id, 600 * XLM, false);
+        vote(&w, id, 600 * XLM, false);
+        vote(&w, id, 600 * XLM, false);
+        let wrong = vote(&w, id, 600 * XLM, true);
+        assert_eq!(w.client.finalize(&id), Verdict::Slashed);
+
+        // Releasing pays a third of the 5 XLM forfeited so far.
+        w.client.release_attestation_lock(&id, &early);
+        assert_eq!(w.client.get_vote(&id, &early).unwrap().reward_paid, 5 * XLM / 3);
+
+        // The wrong voter's slash grows the pool, and a claim draws the rest.
+        w.client.release_attestation_lock(&id, &wrong);
+        let top_up = w.client.claim_voter_reward(&id, &early);
+        assert!(top_up > 0);
+        let got = w.client.get_vote(&id, &early).unwrap();
+        assert_eq!(got.reward_paid, 5 * XLM / 3 + top_up);
+        assert_eq!(got.reward_paid, w.token.balance(&early));
+        assert_eq!(w.client.get_vote(&id, &wrong).unwrap().reward_paid, 0);
+    }
+
+    #[test]
+    fn needs_no_auth() {
+        let e = Env::default();
+        let w = setup(&e);
+        let id = submit_default(&w, &Address::generate(&e));
+        let voter = vote(&w, id, 600 * XLM, true);
+
+        assert!(w.client.get_vote(&id, &voter).is_some());
+        assert!(e.auths().is_empty());
+    }
+}

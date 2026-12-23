@@ -18,7 +18,7 @@ use events::{
 use soroban_sdk::{contract, contractimpl, panic_with_error, Address, BytesN, Env};
 use verity_common::{
     ChallengeRecord, ConfigRecord, Error, ReexecutorInfo, Resolution, ResolutionMethod,
-    SubmissionRecord, TaskType, Verdict,
+    SubmissionRecord, TaskType, Verdict, VoteRecord,
 };
 
 const MAX_BPS: i128 = 10_000;
@@ -1042,6 +1042,21 @@ impl EscrowGate {
     /// What has been set aside for the winning voters of a submission so far.
     pub fn get_reward_pool(e: Env, id: u64) -> i128 {
         storage::get_reward_pool(&e, id)
+    }
+
+    /// `reexecutor`'s vote on submission `submission_id`, or `None` if it never
+    /// voted on it: how it voted, the weight it was tallied with, whether its
+    /// lock is released and it was slashed, and the reward it has drawn.
+    /// Read-only, and needs no auth.
+    pub fn get_vote(e: Env, submission_id: u64, reexecutor: Address) -> Option<VoteRecord> {
+        let matched = storage::get_attestation(&e, submission_id, &reexecutor)?;
+        Some(VoteRecord {
+            matched,
+            weight: storage::get_vote_weight(&e, submission_id, &reexecutor),
+            released: storage::is_released(&e, submission_id, &reexecutor),
+            slashed: storage::is_slashed(&e, submission_id, &reexecutor),
+            reward_paid: storage::get_reward_paid(&e, submission_id, &reexecutor),
+        })
     }
 
     pub fn get_submission(e: Env, id: u64) -> Option<SubmissionRecord> {
