@@ -48,9 +48,13 @@ impl ZkVerifierRegistry {
     }
 
     /// Additive-only, admin-gated capability grant: which proof systems
-    /// *exist*. EscrowGate does not consult this registry in Phase 1 — its
-    /// resolve_challenge rejects ZkProof outright — so registering a verifier
-    /// here cannot decide a dispute.
+    /// *exist*, and which contract verifies each. EscrowGate v1 never consults
+    /// this registry (its resolve_challenge rejects ZkProof outright).
+    /// EscrowGate v2 reads it as a directory, once, when a provable submission
+    /// is made: it calls `get_verifier("risc0_g16")` and freezes that address
+    /// for the submission. Registering, replacing or deregistering a verifier
+    /// here therefore only affects submissions made afterwards, and cannot
+    /// decide a dispute on one already made.
     pub fn register_verifier(
         e: Env,
         admin: Address,
@@ -114,6 +118,10 @@ impl ZkVerifierRegistry {
     /// this performs a real cross-contract call into the registered verifier
     /// and returns its boolean unmodified; the registry never fabricates a
     /// result itself.
+    ///
+    /// This is the generic `bool` path, and EscrowGate v2 does not use it: the
+    /// RISC Zero verifier reports a bad proof as a contract error, not
+    /// `false`, so v2 calls the verifier address it froze at submit directly.
     pub fn verify_proof(
         e: Env,
         proof_system: Symbol,
@@ -200,6 +208,15 @@ impl ZkVerifierRegistry {
         e.storage()
             .instance()
             .has(&DataKey::Verifier(proof_system))
+    }
+
+    /// The verifier contract registered for `proof_system`, or `None` for a
+    /// name never registered or since deregistered. Read-only, and needs no
+    /// auth: it is the address `verify_proof` would call.
+    pub fn get_verifier(e: Env, proof_system: Symbol) -> Option<Address> {
+        e.storage()
+            .instance()
+            .get(&DataKey::Verifier(proof_system))
     }
 
     pub fn list_verifiers(e: Env) -> Vec<Symbol> {
