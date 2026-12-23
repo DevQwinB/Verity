@@ -23,7 +23,11 @@ fn canonical_vectors_match() {
     for v in vectors {
         let canonical = canonical_json(&v["value"]).unwrap();
         assert_eq!(canonical, v["canonical"].as_str().unwrap());
-        assert_eq!(sha256(canonical.as_bytes()), hash(&v["sha256"]));
+        // Compared as text: decoding would accept a digit in the wrong case.
+        assert_eq!(
+            hex::encode(sha256(canonical.as_bytes())),
+            v["sha256"].as_str().unwrap()
+        );
     }
 }
 
@@ -43,7 +47,10 @@ fn canonical_output_matches_the_first_vector() {
         canonical_output_json(&output),
         vector["canonical"].as_str().unwrap()
     );
-    assert_eq!(output_hash(&output), hash(&vector["sha256"]));
+    assert_eq!(
+        hex::encode(output_hash(&output)),
+        vector["sha256"].as_str().unwrap()
+    );
 }
 
 #[test]

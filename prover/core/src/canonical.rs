@@ -131,14 +131,19 @@ mod tests {
 
     #[test]
     fn canonical_rejects_values_the_languages_could_print_differently() {
-        for s in ["a b", "a\"b", "é", "a\n", "a/b"] {
+        // Every other ASCII character, and some that are not ASCII. The vectors
+        // file has a string of all the allowed ones.
+        const ALLOWED: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
+        let rejected = ('\0'..='\x7f').filter(|c| !ALLOWED.contains(*c));
+        for c in rejected.chain(['é', '\u{2028}', '😀']) {
+            let s = format!("a{c}b");
             assert_eq!(
                 canonical_json(&json!({ "k": s })),
-                Err(CanonicalError::UnsupportedString(s.into()))
+                Err(CanonicalError::UnsupportedString(s.clone()))
             );
             assert_eq!(
-                canonical_json(&json!({ s: 1 })),
-                Err(CanonicalError::UnsupportedString(s.into()))
+                canonical_json(&json!({ s.clone(): 1 })),
+                Err(CanonicalError::UnsupportedString(s))
             );
         }
         for n in [json!(1.5), json!(-1), json!(MAX_SAFE_INTEGER + 1)] {
