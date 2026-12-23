@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Truncated } from "./truncated";
 import { Button, buttonClasses } from "./ui/button";
 import { canonicalJson } from "../lib/canonical";
 import {
@@ -8,7 +9,6 @@ import {
   verifyEd25519Signature,
   type SignatureCheckResult,
 } from "../lib/strkey";
-import { truncateMiddle } from "../lib/format";
 import type { Attestation } from "../lib/types";
 
 const README_VERIFY_ATTESTATION_URL =
@@ -143,7 +143,7 @@ export function AttestationCheck({
             {result.signature.status === "valid" ? (
               <span className="font-medium text-status-verified">
                 Passed — valid for signer{" "}
-                {attestation.signer ? truncateMiddle(attestation.signer, 6, 6) : ""}
+                {attestation.signer ? <Truncated value={attestation.signer} /> : ""}
               </span>
             ) : result.signature.status === "unsupported" ? (
               <span className="text-text-secondary">

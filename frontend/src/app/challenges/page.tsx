@@ -4,8 +4,9 @@ import { backendGet } from "../../lib/server-api";
 import type { ChallengeListItem, GateConfig } from "../../lib/types";
 import { Card, CardBody } from "../../components/ui/card";
 import { Badge } from "../../components/ui/badge";
+import { Truncated } from "../../components/truncated";
 import { Pager, PAGE_SIZE, parsePage } from "../../components/pager";
-import { formatRelativeTime, formatUnits, resolveBondAsset, truncateMiddle } from "../../lib/format";
+import { formatRelativeTime, formatUnits, resolveBondAsset } from "../../lib/format";
 import { explorerUrl } from "../../lib/config";
 
 export const metadata: Metadata = { title: "Challenges" };
@@ -80,7 +81,7 @@ export default async function ChallengesPage({
                         Submission #{c.chain_submission_id}
                       </Link>
                       <p className="mt-1 text-xs text-text-tertiary">
-                        Challenger {truncateMiddle(c.challenger_account, 6, 6)}, opened{" "}
+                        Challenger <Truncated value={c.challenger_account} />, opened{" "}
                         {formatRelativeTime(c.opened_at)}
                       </p>
                     </div>
