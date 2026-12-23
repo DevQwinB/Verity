@@ -1,9 +1,8 @@
-import { cache } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { backendGet, backendGetOrNull } from "../../../lib/server-api";
-import type { Attestation, GateConfig, SubmissionDetail, ProofStatus } from "../../../lib/types";
+import type { Attestation, GateConfig, ProofStatus } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
 import { VerdictBadge } from "../../../components/verdict-badge";
@@ -22,23 +21,11 @@ import { OpenChallengeButton } from "../../../components/open-challenge-button";
 import { AttestationCheck } from "../../../components/attestation-check";
 import { submissionFingerprint } from "../../../lib/submission-status";
 import { lastGood } from "../../../lib/last-good";
+import { loadSubmissionDetail } from "../../../lib/submission-detail";
+import { verdictSentence } from "../../../lib/share-card";
+import { describeVerdict } from "../../../lib/verdict";
 import { ARTIFACT_HASH, previewArtifact } from "../../../lib/artifact-cache";
 import { loadArtifact } from "../../../lib/artifacts";
-
-const loadSubmissionDetail = cache(async (id: string): Promise<SubmissionDetail | null> => {
-  try {
-    const detail = await backendGetOrNull<SubmissionDetail>(`/v1/submissions/${id}`);
-    if (detail) lastGood.submissions.keep(id, detail);
-    return detail;
-  } catch (err) {
-    // Next's own control-flow errors (dynamic rendering, redirects) must pass.
-    unstable_rethrow(err);
-    const kept = lastGood.submissions.get(id);
-    if (!kept) throw err;
-    console.error(`submission page: ${id} could not be read; rendering the last copy`, err);
-    return kept;
-  }
-});
 
 /** The deployment's rules are read on every render too, so a refresh needs a
  * stand-in for them as well. */
@@ -65,11 +52,19 @@ export async function generateMetadata({
     const { id } = await params;
     const detail = await loadSubmissionDetail(id);
     if (!detail) return { title: "Submission" };
-    const title =
-      detail.submission.chain_submission_id != null
-        ? `Submission #${detail.submission.chain_submission_id}`
-        : "Unsigned draft";
-    return { title };
+    const { submission, challenge } = detail;
+    if (submission.chain_submission_id == null) return { title: "Unsigned draft" };
+    const title = `Submission #${submission.chain_submission_id}`;
+    const description = verdictSentence(
+      describeVerdict(submission.status, submission.resolution_method, challenge !== null)
+    );
+    // The image comes from opengraph-image.tsx beside this file.
+    return {
+      title,
+      description,
+      openGraph: { type: "website", siteName: "Verity", title, description },
+      twitter: { card: "summary_large_image", title, description },
+    };
   } catch (err) {
     unstable_rethrow(err);
     return { title: "Submission" };
