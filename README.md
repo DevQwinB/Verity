@@ -523,6 +523,19 @@ testnet transaction and locks a real bond:
 AGENT_SECRET_KEY=S... pnpm --filter @verity/sdk exec tsx examples/submit.ts
 ```
 
+`client.getProof(id)` reads a submission's proof record without logging in. It
+returns `{ kind: "none", reason }` when no proof is stored (every submission on
+EscrowGate v1), or `{ kind: "recorded", proofSystem, verifierContract, txHash,
+verifiedOnchain, provingTimeMs, cost, createdAt }`, and throws on any other
+response. It reports the record; it does not re-verify the proof. This example
+needs no key and sends no transaction. It prints the verdict, its resolution
+method and the proof record with stellar.expert links, and exits `1` when the
+verdict credits `zk_proof` but no record says the proof was verified on-chain:
+
+```bash
+SUBMISSION_ID=<uuid> pnpm --filter @verity/sdk exec tsx examples/proof.ts
+```
+
 ## API
 
 SEP-10 JWT auth (`GET /auth?account=G…`, sign, `POST /auth`). Every

@@ -22,4 +22,6 @@ export {
   type Submission,
   type SubmissionDetail,
   type WaitOptions,
+  type ProofRecord,
+  parseProofResponse,
 } from "./client.js";
