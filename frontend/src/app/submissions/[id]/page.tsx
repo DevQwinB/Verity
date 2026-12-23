@@ -1,9 +1,8 @@
-import { cache } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { backendGet, backendGetOrNull } from "../../../lib/server-api";
-import type { Attestation, GateConfig, SubmissionDetail, ProofStatus } from "../../../lib/types";
+import type { Attestation, GateConfig, ProofStatus } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
 import { VerdictBadge } from "../../../components/verdict-badge";
@@ -11,7 +10,6 @@ import { AutoRefresh } from "../../../components/auto-refresh";
 import {
   truncateMiddle,
   formatDuration,
-  formatRelativeTime,
   recordedWindowDeadlineIso,
   formatUnits,
   resolveBondAsset,
@@ -20,26 +18,16 @@ import { explorerUrl, NETWORK_PASSPHRASE } from "../../../lib/config";
 import { ChallengeWindowCountdown } from "../../../components/challenge-window-countdown";
 import { OpenChallengeButton } from "../../../components/open-challenge-button";
 import { AttestationCheck } from "../../../components/attestation-check";
+import { RelativeTime } from "../../../components/relative-time";
 import { submissionFingerprint } from "../../../lib/submission-status";
 import { lastGood } from "../../../lib/last-good";
+import { loadSubmissionDetail } from "../../../lib/submission-detail";
+import { verdictSentence } from "../../../lib/share-card";
+import { describeVerdict } from "../../../lib/verdict";
 import { ARTIFACT_HASH, previewArtifact } from "../../../lib/artifact-cache";
 import { loadArtifact } from "../../../lib/artifacts";
 import { describeChallenge } from "../../../lib/challenge-outcome";
-
-const loadSubmissionDetail = cache(async (id: string): Promise<SubmissionDetail | null> => {
-  try {
-    const detail = await backendGetOrNull<SubmissionDetail>(`/v1/submissions/${id}`);
-    if (detail) lastGood.submissions.keep(id, detail);
-    return detail;
-  } catch (err) {
-    // Next's own control-flow errors (dynamic rendering, redirects) must pass.
-    unstable_rethrow(err);
-    const kept = lastGood.submissions.get(id);
-    if (!kept) throw err;
-    console.error(`submission page: ${id} could not be read; rendering the last copy`, err);
-    return kept;
-  }
-});
+import { ExternalLink } from "@/components/ui/external-link";
 
 /** The deployment's rules are read on every render too, so a refresh needs a
  * stand-in for them as well. */
@@ -66,11 +54,19 @@ export async function generateMetadata({
     const { id } = await params;
     const detail = await loadSubmissionDetail(id);
     if (!detail) return { title: "Submission" };
-    const title =
-      detail.submission.chain_submission_id != null
-        ? `Submission #${detail.submission.chain_submission_id}`
-        : "Unsigned draft";
-    return { title };
+    const { submission, challenge } = detail;
+    if (submission.chain_submission_id == null) return { title: "Unsigned draft" };
+    const title = `Submission #${submission.chain_submission_id}`;
+    const description = verdictSentence(
+      describeVerdict(submission.status, submission.resolution_method, challenge !== null)
+    );
+    // The image comes from opengraph-image.tsx beside this file.
+    return {
+      title,
+      description,
+      openGraph: { type: "website", siteName: "Verity", title, description },
+      twitter: { card: "summary_large_image", title, description },
+    };
   } catch (err) {
     unstable_rethrow(err);
     return { title: "Submission" };
@@ -183,7 +179,7 @@ export default async function SubmissionDetailPage({
           value={formatUnits(submission.bond_amount, asset.decimals, asset.symbol)}
           mono
         />
-        <Stat label={isDraft ? "Drafted" : "Submitted"} value={formatRelativeTime(submission.submitted_at)} />
+        <Stat label={isDraft ? "Drafted" : "Submitted"} value={<RelativeTime iso={submission.submitted_at} />} />
         <Card>
           <CardBody>
             {isDraft ? (
@@ -201,9 +197,9 @@ export default async function SubmissionDetailPage({
 
       <dl className="grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
         <Fact label="Agent">
-          <a href={explorerUrl("account", submission.agent_id, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+          <ExternalLink href={explorerUrl("account", submission.agent_id, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
             {truncateMiddle(submission.agent_id, 8, 8)}
-          </a>
+          </ExternalLink>
         </Fact>
         {submission.escrow_value && (
           <Fact label="Declared escrow value">
@@ -214,16 +210,16 @@ export default async function SubmissionDetailPage({
         )}
         {submission.chain_tx_hash && submission.chain_submission_id && (
           <Fact label="Submit transaction">
-            <a href={explorerUrl("tx", submission.chain_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+            <ExternalLink href={explorerUrl("tx", submission.chain_tx_hash, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
               {truncateMiddle(submission.chain_tx_hash, 8, 8)}
-            </a>
+            </ExternalLink>
           </Fact>
         )}
         {submission.finalize_tx_hash && (
           <Fact label="Finalize transaction">
-            <a href={explorerUrl("tx", submission.finalize_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+            <ExternalLink href={explorerUrl("tx", submission.finalize_tx_hash, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
               {truncateMiddle(submission.finalize_tx_hash, 8, 8)}
-            </a>
+            </ExternalLink>
           </Fact>
         )}
       </dl>
@@ -299,14 +295,14 @@ export default async function SubmissionDetailPage({
                       </span>
                     )}
                     {r.slash_tx_hash && (
-                      <a href={explorerUrl("tx", r.slash_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className="text-xs text-status-slashed underline-offset-2 hover:underline">
+                      <ExternalLink href={explorerUrl("tx", r.slash_tx_hash, networkPassphrase)} className="text-xs text-status-slashed underline-offset-2 hover:underline">
                         slashed
-                      </a>
+                      </ExternalLink>
                     )}
                     {r.tx_hash && (
-                      <a href={explorerUrl("tx", r.tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
+                      <ExternalLink href={explorerUrl("tx", r.tx_hash, networkPassphrase)} className={`text-xs ${linkClass}`}>
                         vote tx
-                      </a>
+                      </ExternalLink>
                     )}
                   </div>
                 </li>
@@ -370,20 +366,20 @@ export default async function SubmissionDetailPage({
           {challenge ? (
             <div className="space-y-2 text-sm">
               <p>
-                <a href={explorerUrl("account", challenge.challenger_account, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+                <ExternalLink href={explorerUrl("account", challenge.challenger_account, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
                   {truncateMiddle(challenge.challenger_account, 6, 6)}
-                </a>{" "}
+                </ExternalLink>{" "}
                 bonded{" "}
                 <span className="font-mono">
                   {formatUnits(challenge.challenger_bond, asset.decimals, asset.symbol)}
                 </span>{" "}
-                against this submission {formatRelativeTime(challenge.opened_at)}.
+                against this submission <RelativeTime iso={challenge.opened_at} />.
               </p>
               <p className="text-text-secondary">{describeChallenge(challenge).detail}</p>
               {challenge.chain_tx_hash && (
-                <a href={explorerUrl("tx", challenge.chain_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
+                <ExternalLink href={explorerUrl("tx", challenge.chain_tx_hash, networkPassphrase)} className={`text-xs ${linkClass}`}>
                   View challenge transaction
-                </a>
+                </ExternalLink>
               )}
             </div>
           ) : !submission.chain_submission_id ? (
@@ -420,9 +416,9 @@ export default async function SubmissionDetailPage({
             <dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2">
               {attestation.value.signer && (
                 <Fact label="Signer">
-                  <a href={explorerUrl("account", attestation.value.signer, networkPassphrase)} target="_blank" rel="noreferrer" className={`font-mono text-xs ${linkClass}`}>
+                  <ExternalLink href={explorerUrl("account", attestation.value.signer, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
                     {truncateMiddle(attestation.value.signer, 8, 8)}
-                  </a>
+                  </ExternalLink>
                 </Fact>
               )}
               <Fact label="Signature (ed25519, base64)">
@@ -474,7 +470,7 @@ export default async function SubmissionDetailPage({
   );
 }
 
-function StatBody({ label, value, mono, capitalize }: { label: string; value: string; mono?: boolean; capitalize?: boolean }) {
+function StatBody({ label, value, mono, capitalize }: { label: string; value: React.ReactNode; mono?: boolean; capitalize?: boolean }) {
   return (
     <>
       <p className="text-xs uppercase tracking-wide text-text-tertiary">{label}</p>
@@ -483,7 +479,7 @@ function StatBody({ label, value, mono, capitalize }: { label: string; value: st
   );
 }
 
-function Stat(props: { label: string; value: string; mono?: boolean; capitalize?: boolean }) {
+function Stat(props: { label: string; value: React.ReactNode; mono?: boolean; capitalize?: boolean }) {
   return (
     <Card>
       <CardBody>
@@ -531,9 +527,9 @@ function ArtifactBlock({
           {artifact.truncated && (
             <p className="mt-2 text-xs text-text-tertiary">
               Shortened.{" "}
-              <a href={artifact.href} target="_blank" rel="noreferrer" className={linkClass}>
+              <ExternalLink href={artifact.href} className={linkClass}>
                 Show all ({Math.ceil(artifact.bytes / 1024)} KB)
-              </a>
+              </ExternalLink>
             </p>
           )}
         </>
