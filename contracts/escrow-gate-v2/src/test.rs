@@ -69,6 +69,7 @@ fn submit_default(w: &World, agent: &Address) -> u64 {
         &BytesN::from_array(&w.e, &[2u8; 32]),
         &BytesN::from_array(&w.e, &[3u8; 32]),
         &(50 * XLM), // 5% of escrow_value, exactly the min bond
+        &None,
     )
 }
 
@@ -124,6 +125,7 @@ fn submit_rejects_bond_below_minimum() {
         &BytesN::from_array(&e, &[2u8; 32]),
         &BytesN::from_array(&e, &[3u8; 32]),
         &(10 * XLM), // below the 5% = 50 XLM floor
+        &None,
     );
     assert!(matches!(res, Err(Ok(Error::BondTooLow))));
 }
@@ -395,6 +397,7 @@ fn example_marketplace_releases_a_verified_escrow_against_v2() {
         &BytesN::from_array(&e, &[2u8; 32]),
         &BytesN::from_array(&e, &[3u8; 32]),
         &(50 * XLM),
+        &None,
     );
 
     // Gated on v2's finalize(): nothing is paid before the window elapses.
@@ -411,4 +414,189 @@ fn example_marketplace_releases_a_verified_escrow_against_v2() {
     assert_eq!(w.token.balance(&agent), 950 * XLM + 50 * XLM + 1000 * XLM);
     assert_eq!(w.token.balance(&mkt_id), 0);
     assert!(mkt.get_escrow(&escrow_id).unwrap().released);
+}
+
+// ── The task program's image ID (#495) ──────────────────────────────────────
+
+mod program_commitment {
+    use super::*;
+    use crate::events::{ProgramCommitted, SubmissionCreated};
+    use soroban_sdk::events::Event as _;
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::xdr::ToXdr as _;
+
+    const ESCROW: i128 = 1000 * XLM;
+    const BOND: i128 = 50 * XLM;
+
+    fn image(w: &World, byte: u8) -> BytesN<32> {
+        BytesN::from_array(&w.e, &[byte; 32])
+    }
+
+    fn submit_with(
+        w: &World,
+        agent: &Address,
+        task_type: TaskType,
+        image_id: Option<BytesN<32>>,
+    ) -> Result<u64, Error> {
+        match w.client.try_submit(
+            agent,
+            &BytesN::from_array(&w.e, &[1u8; 32]),
+            &ESCROW,
+            &task_type,
+            &BytesN::from_array(&w.e, &[2u8; 32]),
+            &BytesN::from_array(&w.e, &[3u8; 32]),
+            &BOND,
+            &image_id,
+        ) {
+            Ok(Ok(id)) => Ok(id),
+            Err(Ok(err)) => Err(err),
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    fn funded_agent(w: &World) -> Address {
+        let agent = Address::generate(&w.e);
+        fund(w, &agent, ESCROW);
+        agent
+    }
+
+    /// The contract's events from the last call, as XDR.
+    fn last_events(w: &World) -> std::vec::Vec<soroban_sdk::xdr::ContractEvent> {
+        w.e.events().all().events().to_vec()
+    }
+
+    #[test]
+    fn get_image_id_returns_exactly_what_submit_committed() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        let id = submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 0xab))).unwrap();
+
+        assert_eq!(w.client.get_image_id(&id), Some(image(&w, 0xab)));
+    }
+
+    #[test]
+    fn program_committed_is_published_once_right_after_submission_created() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        let id = submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 0xab))).unwrap();
+
+        let events = last_events(&w);
+        let created = SubmissionCreated {
+            submission_id: id,
+            agent: agent.clone(),
+            escrow_ref: BytesN::from_array(&e, &[1u8; 32]),
+            escrow_value: ESCROW,
+            bond: BOND,
+        }
+        .to_xdr(&e, &w.client.address);
+        let committed = ProgramCommitted {
+            submission_id: id,
+            image_id: image(&w, 0xab),
+        }
+        .to_xdr(&e, &w.client.address);
+
+        let created_at = events
+            .iter()
+            .position(|ev| *ev == created)
+            .expect("SubmissionCreated");
+        let committed_at: std::vec::Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, ev)| **ev == committed)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            committed_at,
+            std::vec![created_at + 1],
+            "exactly once, right after"
+        );
+    }
+
+    #[test]
+    fn no_image_id_stores_nothing_and_publishes_no_program_committed() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        let id = submit_with(&w, &agent, TaskType::Deterministic, None).unwrap();
+
+        assert_eq!(w.client.get_image_id(&id), None);
+        let committed_topic = ProgramCommitted {
+            submission_id: id,
+            image_id: image(&w, 0),
+        }
+        .to_xdr(&e, &w.client.address);
+        // Same topics as any ProgramCommitted for this id; none was published.
+        let topics = |ev: &soroban_sdk::xdr::ContractEvent| match &ev.body {
+            soroban_sdk::xdr::ContractEventBody::V0(v0) => v0.topics.clone(),
+        };
+        assert!(last_events(&w)
+            .iter()
+            .all(|ev| topics(ev) != topics(&committed_topic)));
+    }
+
+    #[test]
+    fn a_retrieval_submission_with_an_image_id_is_refused_before_the_bond_moves() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        assert_eq!(
+            submit_with(&w, &agent, TaskType::Retrieval, Some(image(&w, 0xab))),
+            Err(Error::ImageNotAllowedForTask)
+        );
+        assert_eq!(w.token.balance(&agent), ESCROW, "no bond taken");
+        assert_eq!(w.token.balance(&w.client.address), 0);
+        assert!(
+            w.client.get_submission(&1).is_none(),
+            "no submission recorded"
+        );
+
+        // Without an image ID, retrieval work is submitted as before.
+        let id = submit_with(&w, &agent, TaskType::Retrieval, None).unwrap();
+        assert_eq!(w.client.get_image_id(&id), None);
+        assert_eq!(w.token.balance(&agent), ESCROW - BOND);
+    }
+
+    #[test]
+    fn the_submission_record_is_the_same_with_or_without_an_image_id() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        fund(&w, &agent, ESCROW);
+
+        let with = submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 0xab))).unwrap();
+        let without = submit_with(&w, &agent, TaskType::Deterministic, None).unwrap();
+
+        let mut a = w.client.get_submission(&with).unwrap();
+        let b = w.client.get_submission(&without).unwrap();
+        a.id = b.id;
+        // SubmissionRecord has no PartialEq; its encoding compares every field.
+        assert_eq!(
+            a.to_xdr(&e),
+            b.to_xdr(&e),
+            "the image ID lives only under its own key"
+        );
+    }
+
+    #[test]
+    fn each_submission_keeps_its_own_image_id() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        fund(&w, &agent, ESCROW);
+
+        let first =
+            submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 0x01))).unwrap();
+        let second =
+            submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 0x02))).unwrap();
+
+        assert_eq!(w.client.get_image_id(&first), Some(image(&w, 0x01)));
+        assert_eq!(w.client.get_image_id(&second), Some(image(&w, 0x02)));
+        assert_eq!(w.client.get_image_id(&99), None);
+    }
 }

@@ -12,6 +12,17 @@ pub struct SubmissionCreated {
     pub bond: i128,
 }
 
+/// The task program a submission committed to (#495). Published right after
+/// `SubmissionCreated`, and only when `submit` was given an `image_id`, so an
+/// indexer that decodes `SubmissionCreated` sees no change.
+#[contractevent]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgramCommitted {
+    #[topic]
+    pub submission_id: u64,
+    pub image_id: BytesN<32>,
+}
+
 #[contractevent]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReexecutorRegistered {

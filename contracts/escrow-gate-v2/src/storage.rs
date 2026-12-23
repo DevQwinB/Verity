@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, Env};
+use soroban_sdk::{contracttype, Address, BytesN, Env};
 use verity_common::{ChallengeRecord, ConfigRecord, ReexecutorInfo, SubmissionRecord};
 
 #[contracttype]
@@ -29,6 +29,11 @@ pub enum DataKey {
     /// The stake a vote was tallied with, fixed when it was cast.
     VoteWeight(u64, Address),
     RewardPaid(u64, Address),
+    /// The RISC Zero `image_id` of the task program a submission committed
+    /// to (#495), kept apart from `SubmissionRecord` so the shared struct, and
+    /// every integrator that decodes it, stays as it is. Written once by
+    /// `submit` and never again.
+    ImageId(u64),
 }
 
 // Persistent entries are extended generously on every touch so a submission
@@ -112,6 +117,16 @@ pub fn get_submission(e: &Env, id: u64) -> Option<SubmissionRecord> {
 pub fn set_submission(e: &Env, id: u64, s: &SubmissionRecord) {
     let key = DataKey::Submission(id);
     e.storage().persistent().set(&key, s);
+    extend(e, &key);
+}
+
+pub fn get_image_id(e: &Env, id: u64) -> Option<BytesN<32>> {
+    e.storage().persistent().get(&DataKey::ImageId(id))
+}
+
+pub fn set_image_id(e: &Env, id: u64, image_id: &BytesN<32>) {
+    let key = DataKey::ImageId(id);
+    e.storage().persistent().set(&key, image_id);
     extend(e, &key);
 }
 

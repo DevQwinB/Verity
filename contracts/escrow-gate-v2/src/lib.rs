@@ -18,9 +18,9 @@ mod storage;
 
 use events::{
     AdminChanged, AdminProposed, AttestationLockReleased, BondSettled, ChallengeExpired,
-    ChallengeOpened, ChallengeResolved, ConfigUpdated, Finalized, ReexecutorApprovalChanged,
-    ReexecutorRegistered, ReexecutorStakeWithdrawn, ReplayAttested, Slashed, SubmissionCreated,
-    TreasuryChanged, VoterRewarded,
+    ChallengeOpened, ChallengeResolved, ConfigUpdated, Finalized, ProgramCommitted,
+    ReexecutorApprovalChanged, ReexecutorRegistered, ReexecutorStakeWithdrawn, ReplayAttested,
+    Slashed, SubmissionCreated, TreasuryChanged, VoterRewarded,
 };
 use soroban_sdk::{contract, contractimpl, panic_with_error, Address, BytesN, Env};
 use verity_common::{
@@ -506,6 +506,12 @@ impl EscrowGateV2 {
         input_hash: BytesN<32>,
         output_hash: BytesN<32>,
         bond: i128,
+        // The RISC Zero image ID of the Rust task program that produced the
+        // output, so a dispute can later be settled by a proof of *that*
+        // program and no other (#495). Taken as the 32 bytes the verifier
+        // expects, in the byte order `prover/JOURNAL.md` documents, and stored
+        // as given. `None` keeps the submission on the optimistic path only.
+        image_id: Option<BytesN<32>>,
     ) -> Result<u64, Error> {
         agent.require_auth();
         if escrow_value <= 0 {
@@ -522,6 +528,11 @@ impl EscrowGateV2 {
         // subjective tasks have no on-chain verification path in Phase 1.
         if matches!(task_type, TaskType::Unverifiable) {
             return Err(Error::InvalidTaskType);
+        }
+        // Retrieval work depends on a live web response, which no program run
+        // can reproduce, so it stays optimistic. Checked before any token moves.
+        if image_id.is_some() && matches!(task_type, TaskType::Retrieval) {
+            return Err(Error::ImageNotAllowedForTask);
         }
         let cfg = storage::get_config(&e).ok_or(Error::NotInitialized)?;
         let bond_asset = storage::get_bond_asset(&e).ok_or(Error::NotInitialized)?;
@@ -580,6 +591,17 @@ impl EscrowGateV2 {
             bond,
         }
         .publish(&e);
+
+        if let Some(image_id) = image_id {
+            // `submit` is the only writer: a fresh id has no image yet, and
+            // nothing else ever sets one, so the commitment is fixed for good.
+            storage::set_image_id(&e, id, &image_id);
+            ProgramCommitted {
+                submission_id: id,
+                image_id,
+            }
+            .publish(&e);
+        }
 
         Ok(id)
     }
@@ -1053,6 +1075,13 @@ impl EscrowGateV2 {
 
     pub fn get_submission(e: Env, id: u64) -> Option<SubmissionRecord> {
         storage::get_submission(&e, id)
+    }
+
+    /// The task program's image ID that `submit` committed, or `None` when the
+    /// submission committed none (or does not exist). Read-only: nothing can
+    /// change it after `submit`.
+    pub fn get_image_id(e: Env, id: u64) -> Option<BytesN<32>> {
+        storage::get_image_id(&e, id)
     }
 
     pub fn get_challenge(e: Env, id: u64) -> Option<ChallengeRecord> {
