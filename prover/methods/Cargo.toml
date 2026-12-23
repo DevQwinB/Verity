@@ -3,10 +3,10 @@ name = "verity-prover-methods"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
+publish = false
 
 [build-dependencies]
 risc0-build = { workspace = true }
 
-# The guest package that build.rs compiles and embeds.
 [package.metadata.risc0]
 methods = ["guest"]

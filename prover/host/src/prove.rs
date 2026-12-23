@@ -14,7 +14,7 @@ use risc0_zkvm::{default_prover, ProverOpts, Receipt};
 use serde::Serialize;
 use verity_prover_core::journal::decode_journal;
 use verity_prover_core::valuation::evaluate;
-use verity_prover_core::{image_id_hex, sha256};
+use verity_prover_core::sha256;
 use verity_prover_methods::{VALUATION_ELF, VALUATION_ID};
 
 #[derive(Serialize)]
@@ -119,7 +119,7 @@ fn proof_file(
     Ok(ProofFile {
         format: "verity.proof.v1",
         dev_mode,
-        image_id: image_id_hex(VALUATION_ID),
+        image_id: crate::image_id(),
         journal: hex::encode(journal),
         journal_sha256: hex::encode(sha256(journal)),
         input_hash: hex::encode(decoded.input_hash),

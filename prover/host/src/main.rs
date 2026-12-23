@@ -1,20 +1,24 @@
+//! `verity-prover execute --input <file>` runs the guest in the executor, without proving.
+//!
+//! Exit codes other tools rely on: 0 success, 1 host or infrastructure failure, 64 usage error.
+
 mod prove;
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
-use risc0_zkvm::{default_executor, ExecutorEnv};
+use anyhow::{Context, Result};
+use clap::{error::ErrorKind, Parser, Subcommand};
+use risc0_zkvm::{default_executor, sha::Digest, ExecutorEnv};
 use verity_prover_core::canonical::canonical_output_json;
-use verity_prover_core::image_id_hex;
 use verity_prover_core::journal::decode_journal;
 use verity_prover_core::valuation::evaluate;
 use verity_prover_methods::{VALUATION_ELF, VALUATION_ID};
 
-/// Verity RISC Zero prover CLI.
+const EXIT_USAGE: u8 = 64;
+
 #[derive(Parser)]
-#[command(name = "verity-prover", version, about)]
+#[command(name = "verity-prover", version)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -22,13 +26,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Execute the guest on an input file (no proof) and print one JSON object:
-    /// {"image_id": "<hex>", "journal": "<hex>", "cycles": <n>,
-    /// "input_hash": "<hex>", "output_hash": "<hex>", "output": "<canonical JSON>"}.
-    /// An input that yields no output is still a success: "output" is null,
-    /// "output_hash" is all zeros and "no_output_reason" says why.
+    /// Run the guest without proving and print the image ID, journal and cycles as JSON.
     Execute {
-        /// Path to the input artifact; its raw bytes are fed to the guest.
         #[arg(long)]
         input: PathBuf,
     },
@@ -46,82 +45,92 @@ enum Command {
         #[arg(long)]
         allow_dev_mode: bool,
     },
-    /// Print the 64-character lowercase hex image ID of the embedded guest, and
-    /// nothing else.
+    /// Print the guest image ID as 64 lowercase hex characters.
     ImageId,
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let result = match cli.command {
-        Command::ImageId => run_image_id(),
-        Command::Execute { input } => run_execute(&input),
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            let _ = err.print();
+            return match err.kind() {
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => ExitCode::SUCCESS,
+                _ => ExitCode::from(EXIT_USAGE),
+            };
+        }
+    };
+    match cli.command {
+        Command::Execute { input } => match execute(&input) {
+            Ok(json) => {
+                println!("{json}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => fail(err),
+        },
         Command::Prove {
             input,
             out,
             allow_dev_mode,
-        } => prove::run(&input, &out, allow_dev_mode),
-    };
-
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("error: {err:#}");
-            // 1 = host or infrastructure failure (clap already uses 2/64 for
-            // usage errors before we get here).
-            ExitCode::from(1)
+        } => match prove::run(&input, &out, allow_dev_mode) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => fail(err),
+        },
+        Command::ImageId => {
+            println!("{}", image_id());
+            ExitCode::SUCCESS
         }
     }
 }
 
-fn run_image_id() -> anyhow::Result<()> {
-    let mut stdout = std::io::stdout().lock();
-    writeln!(stdout, "{}", image_id_hex(VALUATION_ID))?;
-    Ok(())
+/// The guest image ID as 64 lowercase hex characters. This is the same value
+/// `execute` reports in its `image_id` field, derived from the one source,
+/// `VALUATION_ID`, so the two commands can never disagree.
+fn image_id() -> String {
+    hex::encode(Digest::from(VALUATION_ID))
 }
 
-fn read_input(input: &Path) -> anyhow::Result<Vec<u8>> {
-    std::fs::read(input).map_err(|e| anyhow::anyhow!("cannot read input {}: {e}", input.display()))
+fn fail(err: anyhow::Error) -> ExitCode {
+    eprintln!("error: {}", format!("{err:#}").replace('\n', " "));
+    ExitCode::FAILURE
+}
+
+fn read_input(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path).with_context(|| format!("cannot read input {}", path.display()))
 }
 
 /// The guest's environment. Shared by `execute` and `prove`, so both run the guest
 /// on exactly the same bytes.
-fn executor_env(bytes: &[u8]) -> anyhow::Result<ExecutorEnv<'_>> {
-    ExecutorEnv::builder().stdin(bytes).build()
+fn executor_env(bytes: &[u8]) -> Result<ExecutorEnv<'_>> {
+    ExecutorEnv::builder().write_slice(bytes).build()
 }
 
-fn run_execute(input: &Path) -> anyhow::Result<()> {
-    let bytes = read_input(input)?;
-    let env = executor_env(&bytes)?;
-
-    // NOTE (version-sensitive): the executor / session-info API has changed
-    // across risc0 releases. Confirm `default_executor().execute`, the journal
-    // accessor (`session.journal.bytes`) and the cycle count (`session.cycles()`)
-    // against the version pinned in prover/Cargo.toml.
+fn execute(path: &Path) -> Result<String> {
+    let input = read_input(path)?;
+    let env = executor_env(&input)?;
     let session = default_executor().execute(env, VALUATION_ELF)?;
-    let cycles = session.cycles();
-    let journal = session.journal.bytes;
+    let journal = session.journal.bytes.clone();
     let decoded = decode_journal(&journal)?;
 
     // The journal carries only hashes, so the readable output is recomputed here
     // with the same core code. Never print it next to a journal it does not match.
-    let (expected_journal, result) = evaluate(&bytes);
+    let (expected_journal, result) = evaluate(&input);
     anyhow::ensure!(
         journal == expected_journal,
         "the guest's journal does not match the native valuation"
     );
-
-    let mut printed = serde_json::json!({
-        "image_id": image_id_hex(VALUATION_ID),
+    // An input that yields no output is still a success: "output" is null,
+    // "output_hash" is all zeros and "no_output_reason" says why.
+    let mut report = serde_json::json!({
+        "image_id": image_id(),
         "journal": hex::encode(&journal),
-        "cycles": cycles,
+        "cycles": session.cycles(),
         "input_hash": hex::encode(decoded.input_hash),
         "output_hash": hex::encode(decoded.output_hash),
         "output": result.as_ref().ok().map(canonical_output_json),
     });
     if let Err(reason) = result {
-        printed["no_output_reason"] = reason.to_string().into();
+        report["no_output_reason"] = reason.to_string().into();
     }
-    println!("{printed}");
-    Ok(())
+    Ok(report.to_string())
 }
