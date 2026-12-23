@@ -24,6 +24,7 @@ import { submissionFingerprint } from "../../../lib/submission-status";
 import { lastGood } from "../../../lib/last-good";
 import { ARTIFACT_HASH, previewArtifact } from "../../../lib/artifact-cache";
 import { loadArtifact } from "../../../lib/artifacts";
+import { describeChallenge } from "../../../lib/challenge-outcome";
 
 const loadSubmissionDetail = cache(async (id: string): Promise<SubmissionDetail | null> => {
   try {
@@ -378,15 +379,7 @@ export default async function SubmissionDetailPage({
                 </span>{" "}
                 against this submission {formatRelativeTime(challenge.opened_at)}.
               </p>
-              <p className="text-text-secondary">
-                {challenge.resolution === "upheld"
-                  ? "Upheld by bonded re-execution consensus: the work was found wrong. The challenger got their bond back plus a share of the agent's."
-                  : challenge.resolution === "rejected"
-                    ? "Rejected by bonded re-execution consensus: the work was found right. The challenger's bond went to the agent."
-                    : challenge.resolved_at
-                      ? "Expired: re-executors did not reach a consensus within a further window. Both bonds were returned."
-                      : "Open. It resolves when a quorum of re-executors reaches consensus, or expires one window after it was opened."}
-              </p>
+              <p className="text-text-secondary">{describeChallenge(challenge).detail}</p>
               {challenge.chain_tx_hash && (
                 <a href={explorerUrl("tx", challenge.chain_tx_hash, networkPassphrase)} target="_blank" rel="noreferrer" className={`text-xs ${linkClass}`}>
                   View challenge transaction
