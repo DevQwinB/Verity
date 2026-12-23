@@ -161,6 +161,9 @@ export function buildChallengeExpiredPatch(params: { closedAt: Date }) {
   };
 }
 
+/** Event kinds this process has already warned that it does not handle. */
+const warnedKinds = new Set<string>();
+
 /** Idempotent by construction: every handler upserts on a unique key derived
  * from on-chain identity (chain_submission_id, (submission,reexecutor) pair,
  * etc.), so replaying the same event twice (e.g. after a restart) is safe. */
@@ -448,6 +451,9 @@ export async function handleEvent(
     case "config_updated":
     case "attestation_lock_released":
     case "bond_settled":
+    case "admin_proposed":
+    case "admin_changed":
+    case "treasury_changed":
       break;
 
     case "slashed": {
@@ -513,6 +519,16 @@ export async function handleEvent(
       }
       break;
     }
+
+    // Most likely a contract newer than this backend: say so once, not once
+    // per event.
+    default:
+      if (!warnedKinds.has(kind)) {
+        warnedKinds.add(kind);
+        console.warn(
+          `[indexer] ignoring unhandled event kind "${kind}" (first seen in tx ${txHash}, ledger ${ledger})`
+        );
+      }
   }
 }
 
