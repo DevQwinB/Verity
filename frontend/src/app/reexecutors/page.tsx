@@ -7,8 +7,9 @@ import { buttonClasses } from "../../components/ui/button";
 import { ScrollRegion } from "../../components/ui/scroll-region";
 import { ReexecutorStatus } from "../../components/reexecutor-status";
 import { Pager, PAGE_SIZE, parsePage } from "../../components/pager";
+import { RelativeTime } from "../../components/relative-time";
 import { cn } from "../../lib/utils";
-import { formatRelativeTime, formatUnits, resolveBondAsset, truncateMiddle } from "../../lib/format";
+import { formatUnits, resolveBondAsset, truncateMiddle } from "../../lib/format";
 
 export const metadata: Metadata = { title: "Re-executors" };
 
@@ -111,7 +112,7 @@ export default async function ReexecutorsPage({
                       <td className="px-5 py-3 text-right font-mono">{r.stats.attested}</td>
                       <td className="px-5 py-3 text-right font-mono">{r.stats.missed}</td>
                       <td className="px-5 py-3 text-right font-mono">{r.slashed_count}</td>
-                      <td className="px-5 py-3 text-text-tertiary">{formatRelativeTime(r.joined_at)}</td>
+                      <td className="px-5 py-3 text-text-tertiary"><RelativeTime iso={r.joined_at} /></td>
                     </tr>
                   ))}
                 </tbody>
