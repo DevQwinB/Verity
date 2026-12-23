@@ -52,4 +52,8 @@ pub enum Error {
     VerifierNotRegistered = 50,
     VerifierAlreadyRegistered = 51,
     ProofRejected = 52,
+
+    /// The escrow pins an input (`input_hash` on `EscrowRecord`), and the
+    /// submission was made on a different one.
+    EscrowInputMismatch = 61,
 }

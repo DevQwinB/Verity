@@ -2598,6 +2598,8 @@ fn retrieval_task_with_no_votes_is_verified_by_default_once_the_window_elapses()
 
 mod proptest_model;
 
+mod proptest_lifecycle;
+
 // ---- vote and submission input validation ----
 
 #[test]
