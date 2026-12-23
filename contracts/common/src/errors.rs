@@ -52,4 +52,21 @@ pub enum Error {
     VerifierNotRegistered = 50,
     VerifierAlreadyRegistered = 51,
     ProofRejected = 52,
+
+    // Proof-settled disputes (EscrowGate v2). VerifierNotRegistered (50) and
+    // ProofRejected (52) above are reused as they are.
+    /// `submit` names an `image_id` the admin has not registered.
+    ImageNotRegistered = 70,
+    /// An `image_id` is given for a `Retrieval` task.
+    ImageNotAllowedForTask = 71,
+    /// A proof is offered for a submission that committed no `image_id`.
+    NotProofEligible = 72,
+    /// The journal bytes have the wrong length or shape.
+    JournalMalformed = 73,
+    /// The journal's format version is not one the contract knows.
+    JournalVersionUnsupported = 74,
+    /// The journal's input hash differs from the submission's `input_hash`.
+    JournalInputMismatch = 75,
+    /// The admin registers an `image_id` twice.
+    ImageAlreadyRegistered = 76,
 }
