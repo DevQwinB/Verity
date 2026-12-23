@@ -26,6 +26,8 @@ enum Command {
         #[arg(long)]
         input: PathBuf,
     },
+    /// Print the guest image ID as 64 lowercase hex characters.
+    ImageId,
 }
 
 fn main() -> ExitCode {
@@ -39,17 +41,29 @@ fn main() -> ExitCode {
             };
         }
     };
-    let Command::Execute { input } = cli.command;
-    match execute(&input) {
-        Ok(json) => {
-            println!("{json}");
+    match cli.command {
+        Command::Execute { input } => match execute(&input) {
+            Ok(json) => {
+                println!("{json}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("error: {}", format!("{err:#}").replace('\n', " "));
+                ExitCode::FAILURE
+            }
+        },
+        Command::ImageId => {
+            println!("{}", image_id());
             ExitCode::SUCCESS
         }
-        Err(err) => {
-            eprintln!("error: {}", format!("{err:#}").replace('\n', " "));
-            ExitCode::FAILURE
-        }
     }
+}
+
+/// The guest image ID as 64 lowercase hex characters. This is the same value
+/// `execute` reports in its `image_id` field, derived from the one source,
+/// `VALUATION_ID`, so the two commands can never disagree.
+fn image_id() -> String {
+    hex::encode(Digest::from(VALUATION_ID))
 }
 
 fn execute(path: &PathBuf) -> Result<String> {
