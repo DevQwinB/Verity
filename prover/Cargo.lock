@@ -1070,6 +1070,7 @@ dependencies = [
  "js-sys",
  "libc",
  "r-efi 7.2.0",
+ "rand_core 0.10.1",
  "wasm-bindgen",
 ]
 
@@ -1677,6 +1678,7 @@ dependencies = [
  "num-traits",
  "rand 0.10.5",
  "rand_xorshift",
+ "regex-syntax",
  "unarray",
 ]
 
@@ -1749,6 +1751,7 @@ version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
+ "getrandom 0.4.4",
  "rand_core 0.10.1",
 ]
 
@@ -2653,12 +2656,21 @@ dependencies = [
  "risc0-zkvm",
  "serde_json",
  "sha2",
+ "tempfile",
+ "verity-prover-core",
  "verity-prover-methods",
 ]
 
 [[package]]
 name = "verity-prover-core"
 version = "0.1.0"
+dependencies = [
+ "hex",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "verity-prover-methods"
