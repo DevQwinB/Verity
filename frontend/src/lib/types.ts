@@ -194,12 +194,6 @@ export interface Artifact {
   content_base64: string;
 }
 
-export interface ProofStatus {
-  available: boolean;
-  phase?: number;
-  reason?: string;
-}
-
 export interface TaxonomyEntry {
   type: TaskType;
   verification_method: string;

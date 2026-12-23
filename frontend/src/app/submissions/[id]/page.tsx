@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { backendGet, backendGetOrNull } from "../../../lib/server-api";
-import type { Attestation, GateConfig, ProofStatus } from "../../../lib/types";
+import { parseProofStatus } from "../../../lib/proof";
+import type { Attestation, GateConfig, SubmissionDetail } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
 import { VerdictBadge } from "../../../components/verdict-badge";
@@ -26,8 +27,23 @@ import { verdictSentence } from "../../../lib/share-card";
 import { describeVerdict } from "../../../lib/verdict";
 import { ARTIFACT_HASH, previewArtifact } from "../../../lib/artifact-cache";
 import { loadArtifact } from "../../../lib/artifacts";
-import { describeChallenge } from "../../../lib/challenge-outcome";
 import { ExternalLink } from "@/components/ui/external-link";
+import { describeChallenge } from "../../../lib/challenge-outcome";
+
+const loadSubmissionDetail = cache(async (id: string): Promise<SubmissionDetail | null> => {
+  try {
+    const detail = await backendGetOrNull<SubmissionDetail>(`/v1/submissions/${id}`);
+    if (detail) lastGood.submissions.keep(id, detail);
+    return detail;
+  } catch (err) {
+    // Next's own control-flow errors (dynamic rendering, redirects) must pass.
+    unstable_rethrow(err);
+    const kept = lastGood.submissions.get(id);
+    if (!kept) throw err;
+    console.error(`submission page: ${id} could not be read; rendering the last copy`, err);
+    return kept;
+  }
+});
 
 /** The deployment's rules are read on every render too, so a refresh needs a
  * stand-in for them as well. */
@@ -117,7 +133,7 @@ export default async function SubmissionDetailPage({
   const isDraft = submission.chain_submission_id === null;
 
   const [proof, attestation, input, functionBody, output] = await Promise.all([
-    settle(`/v1/submissions/${id}/proof`, backendGetOrNull<ProofStatus>(`/v1/submissions/${id}/proof`)),
+    settle(`/v1/submissions/${id}/proof`, backendGetOrNull<unknown>(`/v1/submissions/${id}/proof`)),
     settle(
       `/v1/submissions/${id}/attestation`,
       detail.has_attestation
@@ -456,16 +472,89 @@ export default async function SubmissionDetailPage({
         <CardBody>
           {!proof.ok ? (
             <p className="max-w-prose text-sm text-text-tertiary">Proof status could not be loaded right now.</p>
-          ) : proof.value?.available ? (
-            <p className="text-sm text-status-verified">A ZK proof artifact is available.</p>
           ) : (
-            <p className="max-w-prose text-sm text-text-secondary">
-              {proof.value?.reason ??
-                "ZK proving is not active in Phase 1. Verdicts come from bonded re-execution, not cryptographic proof."}
-            </p>
+            <ProofRecord json={proof.value} passphrase={networkPassphrase} />
           )}
         </CardBody>
       </Card>
+    </div>
+  );
+}
+
+function ProofRecord({ json, passphrase }: { json: unknown; passphrase: string }) {
+  // A 404 arrives as null: nothing is recorded.
+  const proof = json === null ? ({ kind: "none", reason: null } as const) : parseProofStatus(json);
+
+  if (proof.kind === "unknown") {
+    console.error("Unrecognised proof status response:", json);
+    return <p className="max-w-prose text-sm text-text-tertiary">Proof status could not be read.</p>;
+  }
+  if (proof.kind === "none") {
+    return (
+      <p className="max-w-prose text-sm text-text-secondary">
+        {proof.reason ??
+          "ZK proving is not active in Phase 1. Verdicts come from bonded re-execution, not cryptographic proof."}
+      </p>
+    );
+  }
+
+  const link = "text-accent underline-offset-2 hover:underline";
+  const ms = proof.proving_time_ms;
+  return (
+    <div className="space-y-3 text-sm">
+      <p className={proof.verified_onchain === true ? "text-status-verified" : "text-text-secondary"}>
+        {proof.verified_onchain === true ? "Checked on-chain" : "Recorded, not verified on-chain"}
+      </p>
+      <dl className="grid gap-x-6 gap-y-1 text-text-secondary sm:grid-cols-[max-content_1fr]">
+        {proof.proof_system && (
+          <>
+            <dt className="text-text-tertiary">Proof system</dt>
+            <dd>{proof.proof_system}</dd>
+          </>
+        )}
+        {proof.verifier_contract && (
+          <>
+            <dt className="text-text-tertiary">Verifier contract</dt>
+            <dd>
+              <a
+                href={explorerUrl("contract", proof.verifier_contract, passphrase)}
+                target="_blank"
+                rel="noreferrer"
+                className={`font-mono ${link}`}
+              >
+                {truncateMiddle(proof.verifier_contract, 6, 6)}
+              </a>
+            </dd>
+          </>
+        )}
+        {proof.tx_hash && (
+          <>
+            <dt className="text-text-tertiary">Transaction</dt>
+            <dd>
+              <a
+                href={explorerUrl("tx", proof.tx_hash, passphrase)}
+                target="_blank"
+                rel="noreferrer"
+                className={`font-mono ${link}`}
+              >
+                {truncateMiddle(proof.tx_hash, 6, 6)}
+              </a>
+            </dd>
+          </>
+        )}
+        {ms !== null && (
+          <>
+            <dt className="text-text-tertiary">Proving time</dt>
+            <dd className="tabular-nums">{ms < 1000 ? `${ms} ms` : formatDuration(Math.round(ms / 1000))}</dd>
+          </>
+        )}
+        {proof.cost !== null && (
+          <>
+            <dt className="text-text-tertiary">Cost</dt>
+            <dd className="tabular-nums">{proof.cost}</dd>
+          </>
+        )}
+      </dl>
     </div>
   );
 }
