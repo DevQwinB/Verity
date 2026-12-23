@@ -117,6 +117,37 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  examples/x402-held-payment:
+    dependencies:
+      '@stellar/stellar-sdk':
+        specifier: ^17.5.0
+        version: 17.5.0
+      '@verity/example-x402-verified-api':
+        specifier: workspace:*
+        version: link:../x402-verified-api
+      '@verity/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@x402/core':
+        specifier: 2.35.0
+        version: 2.35.0
+      '@x402/fetch':
+        specifier: 2.35.0
+        version: 2.35.0
+      '@x402/stellar':
+        specifier: 2.35.0
+        version: 2.35.0
+    devDependencies:
+      '@types/node':
+        specifier: ^25.9.12
+        version: 25.9.13
+      tsx:
+        specifier: ^4.23.16
+        version: 4.23.16
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   examples/x402-verified-api:
     dependencies:
       '@stellar/stellar-sdk':

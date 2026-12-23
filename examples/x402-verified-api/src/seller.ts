@@ -8,16 +8,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { pathToFileURL } from "node:url";
 import { Keypair } from "@stellar/stellar-sdk";
 import { VerityClient } from "@verity/sdk";
-import {
-  decodePaymentSignatureHeader,
-  encodePaymentRequiredHeader,
-  encodePaymentResponseHeader,
-} from "@x402/core/http";
-import { HTTPFacilitatorClient, x402ResourceServer } from "@x402/core/server";
-import { ExactStellarScheme } from "@x402/stellar/exact/server";
 import { analyze, FUNCTION_SOURCE, parseInput, type Input } from "./analyze.js";
-
-const NETWORK = "stellar:testnet";
+import { createPaywall, readBody } from "./paywall.js";
 
 export interface SellerOptions {
   keypair: Keypair;
@@ -31,16 +23,11 @@ export interface SellerOptions {
 }
 
 export async function startSeller(opts: SellerOptions, port: number) {
-  const payments = new x402ResourceServer(new HTTPFacilitatorClient({ url: opts.facilitatorUrl })).register(
-    NETWORK,
-    new ExactStellarScheme()
-  );
-  await payments.initialize();
-  const requirements = await payments.buildPaymentRequirements({
-    scheme: "exact",
-    network: NETWORK,
+  const paywall = await createPaywall({
+    facilitatorUrl: opts.facilitatorUrl,
     payTo: opts.keypair.publicKey(),
     price: opts.price,
+    resource: { url: "/api/analyze", description: "Text analysis, bonded on Verity" },
   });
 
   // One at a time: two submissions signed at once would use one sequence number.
@@ -67,51 +54,30 @@ export async function startSeller(opts: SellerOptions, port: number) {
     return run;
   }
 
-  async function askForPayment(res: ServerResponse, error?: string) {
-    const required = await payments.createPaymentRequiredResponse(
-      requirements,
-      { url: "/api/analyze", description: "Text analysis, bonded on Verity", mimeType: "application/json" },
-      error
-    );
-    res.writeHead(402, {
-      "content-type": "application/json",
-      "PAYMENT-REQUIRED": encodePaymentRequiredHeader(required),
-    });
-    res.end(JSON.stringify(required));
-  }
-
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (req.method !== "POST" || req.url !== "/api/analyze") return void res.writeHead(404).end();
 
-    let body = "";
-    for await (const chunk of req) {
-      body += chunk;
-      if (body.length > 16_384) return void res.writeHead(413).end();
-    }
+    const body = await readBody(req);
+    if (body === null) return void res.writeHead(413).end();
     const input = parseInput(body);
     if (!input) return void res.writeHead(400).end(JSON.stringify({ error: 'send {"text": "..."}' }));
 
-    const header = req.headers["payment-signature"];
-    if (typeof header !== "string") return askForPayment(res);
-    const payment = decodePaymentSignatureHeader(header);
-    const accepted = payments.findMatchingRequirements(requirements, payment);
-    if (!accepted) return askForPayment(res, "payment does not match the price");
-    const verified = await payments.verifyPayment(payment, accepted);
-    if (!verified.isValid) return askForPayment(res, verified.invalidReason);
+    const payment = await paywall(req, res);
+    if (!payment) return;
 
     const output = analyze(input);
     if (opts.cheat) output.word_count += 1000;
 
-    const settled = await payments.settlePayment(payment, accepted);
-    if (!settled.success) return askForPayment(res, settled.errorReason);
+    const settled = await payment.settle();
+    if (!settled) return;
     console.log(`[seller] paid: ${settled.transaction}`);
 
     const headers: Record<string, string> = {
       "content-type": "application/json",
-      "PAYMENT-RESPONSE": encodePaymentResponseHeader(settled),
+      "PAYMENT-RESPONSE": settled.header,
     };
     try {
-      headers["X-Verity-Submission-Id"] = await bond(settled.transaction, accepted.amount, input, output);
+      headers["X-Verity-Submission-Id"] = await bond(settled.transaction, payment.amount, input, output);
     } catch (err) {
       // The money has moved. The buyer still gets the answer, and no header
       // tells it that this one is not bonded.

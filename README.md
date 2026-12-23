@@ -575,6 +575,8 @@ SUBMISSION_ID=<uuid> pnpm --filter @verity/sdk exec tsx examples/proof.ts
 - [Verify-then-pay for x402 APIs](examples/x402-verified-api/): sell an answer
   over x402, bond it on Verity, and let the buyer check the verdict. It does not
   hold the buyer's money.
+- [Held x402 payments](examples/x402-held-payment/): keep the payment in escrow
+  until the verdict, and refund it if the answer is slashed.
 
 ## API
 
