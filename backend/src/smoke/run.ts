@@ -347,6 +347,7 @@ async function fundAndSubmit(
     Address.fromString(nativeSacId).toScVal(),
     nativeToScVal(ESCROW_AMOUNT, { type: "i128" }),
     nativeToScVal(ESCROW_AMOUNT, { type: "i128" }), // escrow_value
+    xdr.ScVal.scvVoid(), // input_hash: None, any input
     nativeToScVal(deadline, { type: "u64" }),
   ]);
   const escrowId = BigInt(created.value as bigint | number | string);

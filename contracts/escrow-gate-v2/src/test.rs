@@ -388,6 +388,7 @@ fn example_marketplace_releases_a_verified_escrow_against_v2() {
         &w.token.address,
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &(e.ledger().timestamp() + 86_400),
     );
     let submission_id = w.client.submit(
