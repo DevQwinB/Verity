@@ -842,6 +842,7 @@ dependencies = [
  "example-marketplace-escrow",
  "soroban-sdk",
  "verity-common",
+ "zk-verifier-registry",
 ]
 
 [[package]]

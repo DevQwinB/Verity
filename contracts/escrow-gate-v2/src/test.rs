@@ -2,13 +2,14 @@
 // A focused set of EscrowGate v1's tests, run against v2 to show the copy
 // behaves exactly like v1. The full v1 suite stays in contracts/escrow-gate.
 
-use crate::{EscrowGateV2, EscrowGateV2Client};
+use crate::{EscrowGateV2, EscrowGateV2Client, RISC0_GROTH16};
 use example_marketplace_escrow::{ExampleMarketplaceEscrow, ExampleMarketplaceEscrowClient};
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
     token, Address, BytesN, Env,
 };
 use verity_common::{ConfigRecord, Error, Resolution, ResolutionMethod, TaskType, Verdict};
+use zk_verifier_registry::{ZkVerifierRegistry, ZkVerifierRegistryClient};
 
 const STROOP: i128 = 1;
 const XLM: i128 = 10_000_000 * STROOP;
@@ -36,6 +37,9 @@ struct World<'a> {
     admin: Address,
     token: token::Client<'a>,
     token_admin: token::StellarAssetClient<'a>,
+    /// The real ZkVerifierRegistry, with `verifier` registered as `risc0_g16`.
+    registry: ZkVerifierRegistryClient<'a>,
+    verifier: Address,
 }
 
 fn setup(e: &Env) -> World<'_> {
@@ -49,10 +53,26 @@ fn setup_with(e: &Env, config: ConfigRecord) -> World<'_> {
     let token = token::Client::new(e, &sac.address());
     let token_admin = token::StellarAssetClient::new(e, &sac.address());
 
-    let id = e.register(EscrowGateV2, (admin.clone(), sac.address(), config));
+    let registry_id = e.register(ZkVerifierRegistry, (admin.clone(),));
+    let registry = ZkVerifierRegistryClient::new(e, &registry_id);
+    let verifier = Address::generate(e);
+    registry.register_verifier(&admin, &RISC0_GROTH16, &verifier);
+
+    let id = e.register(
+        EscrowGateV2,
+        (admin.clone(), sac.address(), config, registry_id),
+    );
     let client = EscrowGateV2Client::new(e, &id);
 
-    World { e: e.clone(), client, admin, token, token_admin }
+    World {
+        e: e.clone(),
+        client,
+        admin,
+        token,
+        token_admin,
+        registry,
+        verifier,
+    }
 }
 
 fn fund(w: &World, who: &Address, amount: i128) {
@@ -88,7 +108,12 @@ fn get_bond_asset_returns_the_token_the_gate_was_deployed_with() {
     let other = e.register_stellar_asset_contract_v2(w.admin.clone());
     let id = e.register(
         EscrowGateV2,
-        (w.admin.clone(), other.address(), default_config()),
+        (
+            w.admin.clone(),
+            other.address(),
+            default_config(),
+            w.registry.address.clone(),
+        ),
     );
     let second = EscrowGateV2Client::new(&e, &id);
     assert_eq!(second.get_bond_asset(), Some(other.address()));
@@ -414,6 +439,161 @@ fn example_marketplace_releases_a_verified_escrow_against_v2() {
     assert_eq!(w.token.balance(&agent), 950 * XLM + 50 * XLM + 1000 * XLM);
     assert_eq!(w.token.balance(&mkt_id), 0);
     assert!(mkt.get_escrow(&escrow_id).unwrap().released);
+}
+
+// ── The proof verifier, frozen at submit (#499) ─────────────────────────────
+
+mod proof_verifier {
+    use super::*;
+
+    const ESCROW: i128 = 1000 * XLM;
+    const BOND: i128 = 50 * XLM;
+
+    fn submit_on(
+        client: &EscrowGateV2Client<'_>,
+        e: &Env,
+        agent: &Address,
+        image_id: Option<BytesN<32>>,
+    ) -> Result<u64, Error> {
+        match client.try_submit(
+            agent,
+            &BytesN::from_array(e, &[1u8; 32]),
+            &ESCROW,
+            &TaskType::Deterministic,
+            &BytesN::from_array(e, &[2u8; 32]),
+            &BytesN::from_array(e, &[3u8; 32]),
+            &BOND,
+            &image_id,
+        ) {
+            Ok(Ok(id)) => Ok(id),
+            Err(Ok(err)) => Err(err),
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    /// A reviewed program (#496) on `client`, so `submit` gets as far as the
+    /// registry read.
+    fn provable_on(w: &World, client: &EscrowGateV2Client<'_>) -> Option<BytesN<32>> {
+        let id = BytesN::from_array(&w.e, &[7u8; 32]);
+        if !client.is_task_program(&id) {
+            client.register_task_program(&w.admin, &id, &soroban_sdk::symbol_short!("guest"));
+        }
+        Some(id)
+    }
+
+    fn provable(w: &World) -> Option<BytesN<32>> {
+        provable_on(w, &w.client)
+    }
+
+    fn funded_agent(w: &World) -> Address {
+        let agent = Address::generate(&w.e);
+        fund(w, &agent, ESCROW);
+        agent
+    }
+
+    #[test]
+    fn the_constructor_stores_the_registry() {
+        let e = Env::default();
+        let w = setup(&e);
+        assert_eq!(w.client.get_registry(), Some(w.registry.address.clone()));
+    }
+
+    #[test]
+    fn a_provable_submission_freezes_the_registered_verifier() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        let id = submit_on(&w.client, &e, &agent, provable(&w)).unwrap();
+
+        assert_eq!(w.client.get_proof_verifier(&id), Some(w.verifier.clone()));
+    }
+
+    #[test]
+    fn a_later_registry_change_does_not_move_a_frozen_verifier() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        let first = submit_on(&w.client, &e, &agent, provable(&w)).unwrap();
+
+        // Deregistering leaves the submission's verifier as it was.
+        w.registry.deregister_verifier(&w.admin, &RISC0_GROTH16);
+        assert_eq!(
+            w.client.get_proof_verifier(&first),
+            Some(w.verifier.clone())
+        );
+
+        // So does replacing the entry, while a new submission takes the new one.
+        let replacement = Address::generate(&e);
+        w.registry
+            .register_verifier(&w.admin, &RISC0_GROTH16, &replacement);
+        assert_eq!(
+            w.client.get_proof_verifier(&first),
+            Some(w.verifier.clone())
+        );
+
+        fund(&w, &agent, ESCROW);
+        let second = submit_on(&w.client, &e, &agent, provable(&w)).unwrap();
+        assert_eq!(w.client.get_proof_verifier(&second), Some(replacement));
+    }
+
+    #[test]
+    fn a_provable_submission_with_no_registered_verifier_is_refused_and_moves_nothing() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        w.registry.deregister_verifier(&w.admin, &RISC0_GROTH16);
+
+        assert_eq!(
+            submit_on(&w.client, &e, &agent, provable(&w)),
+            Err(Error::VerifierNotRegistered)
+        );
+        assert_eq!(w.token.balance(&agent), ESCROW);
+        assert_eq!(w.token.balance(&w.client.address), 0);
+        assert!(w.client.get_submission(&1).is_none());
+        assert_eq!(w.client.get_proof_verifier(&1), None);
+    }
+
+    #[test]
+    fn a_submission_without_an_image_id_never_calls_the_registry() {
+        let e = Env::default();
+        let w = setup(&e);
+        // A gate whose "registry" is not a contract at all: any call into it
+        // would fail the invocation.
+        let not_a_contract = Address::generate(&e);
+        let id = e.register(
+            EscrowGateV2,
+            (
+                w.admin.clone(),
+                w.token.address.clone(),
+                default_config(),
+                not_a_contract,
+            ),
+        );
+        let gate = EscrowGateV2Client::new(&e, &id);
+        let agent = funded_agent(&w);
+
+        let submission = submit_on(&gate, &e, &agent, None).unwrap();
+        assert_eq!(gate.get_proof_verifier(&submission), None);
+
+        // The control: a provable submission on the same gate does call it.
+        fund(&w, &agent, ESCROW);
+        let attempt = gate.try_submit(
+            &agent,
+            &BytesN::from_array(&e, &[1u8; 32]),
+            &ESCROW,
+            &TaskType::Deterministic,
+            &BytesN::from_array(&e, &[2u8; 32]),
+            &BytesN::from_array(&e, &[3u8; 32]),
+            &BOND,
+            &provable_on(&w, &gate),
+        );
+        // Not a contract error from the gate: the call into the registry fails.
+        assert!(
+            matches!(attempt, Err(Err(_))),
+            "a provable submit must read the registry: {attempt:?}"
+        );
+    }
 }
 
 // ── The task program's image ID (#495) ──────────────────────────────────────

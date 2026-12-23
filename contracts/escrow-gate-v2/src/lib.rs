@@ -16,6 +16,16 @@
 mod events;
 mod storage;
 
+/// The one ZkVerifierRegistry call v2 makes (#499): which contract verifies a
+/// proof system. Made at `submit`, and only for a provable submission.
+#[soroban_sdk::contractclient(name = "VerifierRegistryClient")]
+pub trait VerifierRegistry {
+    fn get_verifier(e: Env, proof_system: soroban_sdk::Symbol) -> Option<Address>;
+}
+
+/// The registry name of the RISC Zero Groth16 verifier.
+pub const RISC0_GROTH16: soroban_sdk::Symbol = soroban_sdk::symbol_short!("risc0_g16");
+
 use events::{
     AdminChanged, AdminProposed, AttestationLockReleased, BondSettled, ChallengeExpired,
     ChallengeOpened, ChallengeResolved, ConfigUpdated, Finalized, ProgramCommitted,
@@ -379,13 +389,22 @@ pub struct EscrowGateV2;
 impl EscrowGateV2 {
     /// Runs once, atomically with deployment, so there is no window in which
     /// somebody other than the deployer can claim the admin role.
-    pub fn __constructor(e: Env, admin: Address, bond_asset: Address, config: ConfigRecord) {
+    /// `registry` is the ZkVerifierRegistry a provable submission reads its
+    /// proof verifier from (#499).
+    pub fn __constructor(
+        e: Env,
+        admin: Address,
+        bond_asset: Address,
+        config: ConfigRecord,
+        registry: Address,
+    ) {
         if let Err(err) = validate_config(&config) {
             panic_with_error!(&e, err);
         }
         storage::set_admin(&e, &admin);
         storage::set_treasury(&e, &admin);
         storage::set_bond_asset(&e, &bond_asset);
+        storage::set_registry(&e, &registry);
         storage::set_config(&e, &config);
         ConfigUpdated { config }.publish(&e);
     }
@@ -600,6 +619,22 @@ impl EscrowGateV2 {
             return Err(Error::BondTooLow);
         }
 
+        // Freeze the proof verifier now (#499): the dispute later uses this
+        // address, never a fresh registry read, so a registry admin cannot
+        // swap in a verifier that accepts anything. Only a provable submission
+        // reads the registry, and before any token moves.
+        let proof_verifier = match &image_id {
+            Some(_) => {
+                let registry = storage::get_registry(&e).ok_or(Error::NotInitialized)?;
+                Some(
+                    VerifierRegistryClient::new(&e, &registry)
+                        .get_verifier(&RISC0_GROTH16)
+                        .ok_or(Error::VerifierNotRegistered)?,
+                )
+            }
+            None => None,
+        };
+
         let contract_address = e.current_contract_address();
         let token = soroban_sdk::token::TokenClient::new(&e, &bond_asset);
         token.transfer(&agent, contract_address, &bond);
@@ -657,6 +692,9 @@ impl EscrowGateV2 {
                 image_id,
             }
             .publish(&e);
+        }
+        if let Some(verifier) = proof_verifier {
+            storage::set_proof_verifier(&e, id, &verifier);
         }
 
         Ok(id)
@@ -1140,6 +1178,13 @@ impl EscrowGateV2 {
         storage::get_image_id(&e, id)
     }
 
+    /// The verifier contract frozen for a provable submission at `submit`
+    /// (#499), or `None` if it committed no `image_id`. A dispute on that
+    /// submission is verified by this address, whatever the registry says now.
+    pub fn get_proof_verifier(e: Env, id: u64) -> Option<Address> {
+        storage::get_proof_verifier(&e, id)
+    }
+
     pub fn get_challenge(e: Env, id: u64) -> Option<ChallengeRecord> {
         storage::get_challenge(&e, id)
     }
@@ -1160,6 +1205,11 @@ impl EscrowGateV2 {
     /// The account forfeited bonds and slashed stake are paid to.
     pub fn get_treasury(e: Env) -> Option<Address> {
         storage::get_treasury(&e)
+    }
+
+    /// The ZkVerifierRegistry set at construction (#499).
+    pub fn get_registry(e: Env) -> Option<Address> {
+        storage::get_registry(&e)
     }
 
     /// The token every bond and stake is paid in. It is set by the constructor
