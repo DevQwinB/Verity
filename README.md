@@ -76,6 +76,7 @@ and `backend/src/chain/canonical.ts`.
 | `scripts/` | Deploy, bootstrap, approve, bindings, dev runner, smoke test |
 | `docs/DEPLOY.md` | Running a public deployment from the container images |
 | `docs/MAINNET.md` | Mainnet readiness checklist and current blockers |
+| `docs/PROOF_SETTLED_DISPUTES.md` | Design for EscrowGate v2, which settles a challenge by a RISC Zero proof (in review, not deployed) |
 
 ## Run it
 
@@ -263,6 +264,20 @@ abandon; it is picked up again after a restart. A second signal exits at once wi
 Allow more than 25 s for the container to stop: `docker-compose.yml` sets
 `stop_grace_period: 30s`, and with `docker run` pass `--stop-timeout 30` (as above).
 
+### One poll (`--once`)
+
+With `--once` the worker polls for assignments once, works through them and exits, for a cron
+job or a CI check. It exits `0` when there was nothing to do or every assignment was voted or
+needed no vote. It exits `1` when the poll itself failed, or when any assignment failed or was
+postponed for a retry (an inconclusive retrieval included). In that case its last line names
+those submissions:
+
+```text
+[reexecutor GABC1234] --once: 1 assignment(s) failed or were postponed, not voted: submission #7
+```
+
+The long-running mode is unchanged: failed assignments are logged and retried with backoff.
+
 ### Health and metrics
 
 With `METRICS_PORT` set, the worker serves two endpoints:
@@ -435,6 +450,15 @@ configured by its constructor in the same transaction that deploys it. If the
 interface changes, regenerate the TypeScript bindings under
 `backend/src/chain/generated/` with `scripts/generate_bindings.sh`.
 
+Each release wasm carries the contract's name and version from its crate's
+`Cargo.toml` (`verity_contract`, `verity_version`) and a `Description`, as
+contract metadata. Metadata is not part of the interface, so it leaves the
+bindings unchanged. To read it back:
+
+```bash
+stellar contract info meta --wasm contracts/target/wasm32v1-none/release/escrow_gate.wasm
+```
+
 The admin (the deploying account, until it hands the role on) can change the
 configuration future submissions use, and decides which staked accounts may
 vote while `reexecutor_allowlist` is on. It cannot set, change or override a
@@ -461,24 +485,29 @@ Each escrow names its own SEP-41 token, so a bounty can be held in USDC while Es
 keeps taking bonds in its own asset:
 
 1. The poster calls
-   `create_escrow(poster, payee, token, amount, escrow_value, deadline)`.
+   `create_escrow(poster, payee, token, amount, escrow_value, input_hash, deadline)`.
    `token` and `amount` are the payment: for 250 USDC, the USDC asset contract
    and `2_500_000_000` (a classic asset has seven decimals). `escrow_value` is
    not a payment. It is the value the payee must declare to EscrowGate for this
    job, in the gate's bond asset, and the gate sizes the agent's bond, a
    challenger's bond and the challenge window from it. Nothing converts one
    into the other. The poster chooses both, so no price oracle is involved.
+   `input_hash` is optional. Set to the `input_hash` an EscrowGate submission
+   records for the input the work must be done on, it pins that input: `release()` refuses a submission whose
+   `input_hash` differs (`EscrowInputMismatch`), even one that verified.
+   `None` accepts any input, for a poster who does not know it in advance.
 2. The payee reads the escrow with `get_escrow(escrow_id)` and submits to
-   EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to the
-   escrow id: 32 bytes, all zero except the last 8, which hold the id
-   big-endian. Its bond is posted in the gate's asset, not in USDC. Through
-   this API, send those 32 bytes as 64 hex characters in `escrow_ref` (in the
-   dashboard, the escrow reference field): escrow `7` is 62 zeros then `07`.
+   EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to
+   what the marketplace's read-only `escrow_ref(escrow_id)` returns: 32 bytes,
+   the SHA-256 of the marketplace's own address and the escrow id, so it names
+   this escrow of this marketplace and no other. Its bond is posted in the
+   gate's asset, not in USDC. Through this API, send those 32 bytes as 64 hex
+   characters in `escrow_ref` (in the dashboard, the escrow reference field).
    A reference in that 32-byte hex form is committed as it is; any other string
    is committed as its SHA-256, which `release()` will not match.
 3. Once there is a verdict, anyone calls `release(escrow_id, submission_id)`.
-   It refuses a submission by another agent, for another escrow, or declaring
-   another `escrow_value`. `verified` pays the `amount` of `token` to the payee;
+   It refuses a submission by another agent, for another escrow, declaring
+   another `escrow_value`, or on another input than a pinned one. `verified` pays the `amount` of `token` to the payee;
    `slashed` and `expired_unverified` return it to the poster.
 
 `deadline` is a ledger timestamp and must be in the future. `release()` keeps
@@ -515,12 +544,30 @@ that a submission transaction is the `submit()` call you asked for. Pass
 the API does not choose them, and give `verifyAttestation` a signer you got the
 same way.
 
+A submission's `resolution_method` and an attestation claim's are typed as
+`ResolutionMethod` (`"reexecution_consensus" | "window_elapsed" | "zk_proof"`),
+so a `switch` over it can be exhaustive. `window_elapsed` means the challenge
+window closed without a bonded consensus: the work was not replayed to quorum.
+
 With `pnpm dev` running, this submits deterministic work with a funded testnet
 account, waits for the verdict and verifies the attestation. It sends a real
 testnet transaction and locks a real bond:
 
 ```bash
 AGENT_SECRET_KEY=S... pnpm --filter @verity/sdk exec tsx examples/submit.ts
+```
+
+`client.getProof(id)` reads a submission's proof record without logging in. It
+returns `{ kind: "none", reason }` when no proof is stored (every submission on
+EscrowGate v1), or `{ kind: "recorded", proofSystem, verifierContract, txHash,
+verifiedOnchain, provingTimeMs, cost, createdAt }`, and throws on any other
+response. It reports the record; it does not re-verify the proof. This example
+needs no key and sends no transaction. It prints the verdict, its resolution
+method and the proof record with stellar.expert links, and exits `1` when the
+verdict credits `zk_proof` but no record says the proof was verified on-chain:
+
+```bash
+SUBMISSION_ID=<uuid> pnpm --filter @verity/sdk exec tsx examples/proof.ts
 ```
 
 ## API
@@ -541,7 +588,7 @@ call it was built for.
 | `GET /v1/artifacts/:hash` | — | public by design; 400 for a malformed hash, 404 if unknown |
 | `POST /v1/submissions` | Bearer | build `submit()` → unsigned XDR (idempotent, see below) |
 | `POST /v1/submissions/:id/relay` | Bearer | relay the signed XDR (403 unless you are the submitting agent) |
-| `GET /v1/submissions[/:id]` | — | status, replays, spot-checks, challenge |
+| `GET /v1/submissions[/:id]` | — | status, replays, spot-checks, challenge; the detail route adds `payouts` |
 | `GET /v1/submissions/:id/attestation` | — | signed record of a settled verdict |
 | `POST /v1/submissions/:id/challenge` | Bearer | build `open_challenge()` → unsigned XDR |
 | `POST /v1/submissions/:id/challenge/relay` | Bearer | |
@@ -553,7 +600,7 @@ call it was built for.
 | `POST /v1/reexecutors/sync` | Bearer | mirror existing on-chain stake |
 | `GET /v1/reexecutors[/:id]` | — | stake, standing, record; the list is paginated (`?limit=&offset=`, default 50, max 200, total in `x-total-count`) |
 | `GET /v1/reexecutors/:id/assignments` | Bearer | work queue (403 for another account's id) |
-| `GET /v1/challenges` | — | |
+| `GET /v1/challenges` | — | Filters: `resolved`, `resolution` (`upheld`, `rejected`, `expired`), `resolution_method` (`reexecution_consensus`, `zk_proof`, `manual_review`) |
 | `GET /v1/taxonomy` | — | |
 | `GET /v1/reports/verification-rates` | — | |
 | `POST /v1/marketplaces` | Bearer | 201 on creation, 200 on rename; 400 for a name that is blank after trimming or over 100 characters |
