@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
-import { env } from "./config/env.js";
+import { env, webAuthEndpoint } from "./config/env.js";
 import { sep10SigningKey } from "./auth/sep10.js";
+import { attestationSigningKey } from "./modules/attestations/export.js";
 
 /**
  * SEP-1 file advertising the SEP-10 endpoint and its signing key. Served by
@@ -14,8 +15,15 @@ export async function wellKnownPlugin(app: FastifyInstance) {
     reply.header("Access-Control-Allow-Origin", "*");
     return [
       `NETWORK_PASSPHRASE="${env.NETWORK_PASSPHRASE}"`,
-      `WEB_AUTH_ENDPOINT="${env.PUBLIC_SCHEME}://${env.WEB_AUTH_DOMAIN}/auth"`,
+      `WEB_AUTH_ENDPOINT="${webAuthEndpoint}"`,
+      ...(env.WEB_AUTH_CONTRACT_ID
+        ? [
+            `WEB_AUTH_FOR_CONTRACTS_ENDPOINT="${webAuthEndpoint}/contract"`,
+            `WEB_AUTH_CONTRACT_ID="${env.WEB_AUTH_CONTRACT_ID}"`,
+          ]
+        : []),
       `SIGNING_KEY="${sep10SigningKey}"`,
+      `VERITY_ATTESTATION_SIGNING_KEY="${attestationSigningKey}"`,
     ].join("\n");
   });
 }
