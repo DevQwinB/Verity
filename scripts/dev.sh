@@ -7,8 +7,8 @@
 #
 # Secrets are read from your stellar-cli identities at start-up and handed to
 # each process through its environment; this script never writes a secret key
-# to disk except the keeper key + JWT secret in backend/.env (gitignored),
-# and only when that file does not exist yet.
+# to disk except the session JWT secret in backend/.env (gitignored), and only
+# when that file does not exist yet.
 #
 #   VERITY_API_PORT (3001)  VERITY_WEB_PORT (3000)  VERITY_PG_PORT (5433)
 #   VERITY_DEPLOYMENT (testnet)                       which deployments/<name>.json
@@ -22,6 +22,7 @@ cd "$ROOT_DIR"
 source "$ROOT_DIR/scripts/_deployment.sh"
 require_deployment
 refuse_public_deployment "pnpm dev is the local development runner; a public deployment runs from the container stack (docs/DEPLOY.md)."
+refuse_mainnet_deployment "pnpm dev is the local development runner and must never run against mainnet (docs/MAINNET.md)."
 assert_identities_match
 
 API_PORT="${VERITY_API_PORT:-3001}"
@@ -40,7 +41,9 @@ done
 
 GATE_ID="$(json_field escrow_gate_contract_id)"
 REGISTRY_ID="$(json_field zk_verifier_registry_contract_id)"
-BOND_ASSET_ID="$(json_field native_xlm_sac_address)"
+# The gate's bond asset. A record written before the deploy script took
+# VERITY_BOND_ASSET has only the native XLM address, which was the bond asset.
+BOND_ASSET_ID="$(json_field bond_asset_sac_address 2>/dev/null || json_field native_xlm_sac_address)"
 DATABASE_URL="postgres://verity:verity@127.0.0.1:${PG_PORT}/verity"
 
 port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
@@ -66,6 +69,10 @@ if ! stellar keys address "$KEEPER" >/dev/null 2>&1; then
   stellar keys generate "$KEEPER" --network "$NETWORK" --fund
 fi
 
+if [ -f backend/.env ] && grep -q '^KEEPER_SECRET_KEY=' backend/.env; then
+  echo "WARN: backend/.env contains KEEPER_SECRET_KEY, which is unused by pnpm dev and can be deleted."
+fi
+
 if [ ! -f backend/.env ]; then
   echo "==> Creating backend/.env (gitignored)"
   (
@@ -81,7 +88,6 @@ WEB_AUTH_DOMAIN=localhost:$API_PORT
 HOME_DOMAIN=localhost:$API_PORT
 PORT=$API_PORT
 ARTIFACT_STORAGE_DIR=./.artifacts
-KEEPER_SECRET_KEY=$(stellar keys secret "$KEEPER")
 JWT_SECRET=$(openssl rand -hex 32)
 ENV
   )
@@ -182,7 +188,7 @@ echo
 echo "Verity is up (Ctrl+C stops everything):"
 echo "  API       http://localhost:$API_PORT"
 [ "$RUN_WEB" = 1 ] && echo "  Dashboard http://localhost:$WEB_PORT"
-echo "  EscrowGate $GATE_ID (deployment '$DEPLOYMENT', testnet)"
+echo "  EscrowGate $GATE_ID (deployment '$DEPLOYMENT', $NETWORK)"
 echo "  End-to-end check, in another terminal:  VERITY_API_PORT=$API_PORT pnpm smoke"
 echo
 wait

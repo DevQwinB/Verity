@@ -1,173 +1,123 @@
-import { Keypair } from "@stellar/stellar-sdk";
-import { canonicalHash, txHashToEscrowRef, verifyAttestation, AttestationResponse } from "./common.js";
+/**
+ * Pays for an answer over x402, then holds the seller to it: checks the payment
+ * on the ledger, waits for Verity's verdict and verifies the signed attestation
+ * against what was paid, sent and received.
+ */
+import { readFileSync } from "node:fs";
+import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
+import { VerityClient, verifyAttestation } from "@verity/sdk";
+import { decodePaymentResponseHeader } from "@x402/core/http";
+import { wrapFetchWithPayment, x402Client } from "@x402/fetch";
+import { createEd25519Signer, USDC_TESTNET_ADDRESS } from "@x402/stellar";
+import { ExactStellarScheme } from "@x402/stellar/exact/client";
+import { mismatches, paid, type BalanceChange } from "./verify.js";
 
-export interface BuyerOptions {
-  sellerUrl: string;
-  verityApiUrl: string;
-  trustedKeeperPublicKey: string;
-  networkPassphrase?: string;
-  escrowGateContractId?: string;
+const NETWORK = "stellar:testnet";
+const HORIZON = "https://horizon-testnet.stellar.org";
+const USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+const EXPLORER = "https://stellar.expert/explorer/testnet/tx";
+
+const secret = process.env.BUYER_SECRET_KEY;
+if (!secret) throw new Error("BUYER_SECRET_KEY is required (see README.md)");
+const keypair = Keypair.fromSecret(secret);
+const sellerUrl = process.env.SELLER_URL ?? "http://localhost:4020";
+const verityUrl = process.env.VERITY_API_URL ?? "http://localhost:3001";
+const maxPrice = BigInt(process.env.MAX_PRICE_STROOPS ?? "1000000"); // 0.10 USDC
+
+// What the buyer trusts comes from the deployment record, never from the seller
+// or from the API being checked.
+const deployment = JSON.parse(
+  readFileSync(process.env.DEPLOYMENT_FILE ?? new URL("../../../deployments/testnet.json", import.meta.url), "utf8")
+) as { escrow_gate_contract_id: string; network_passphrase: string; attestation_public_key: string };
+
+let quoted: { amount: string; payTo: string } | undefined;
+const client = new x402Client().register(NETWORK, new ExactStellarScheme(createEd25519Signer(secret, NETWORK)));
+client.onBeforePaymentCreation(async ({ selectedRequirements: r }) => {
+  if (r.asset !== USDC_TESTNET_ADDRESS || BigInt(r.amount) > maxPrice) {
+    return { abort: true, reason: `the seller asks ${r.amount} of ${r.asset}, above the limit` };
+  }
+  quoted = { amount: r.amount, payTo: r.payTo };
+});
+
+const input = { text: process.argv[2] ?? "pay first, then check what you were sold" };
+const res = await wrapFetchWithPayment(fetch, client)(`${sellerUrl}/api/analyze`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(input),
+});
+const settlement = res.headers.get("PAYMENT-RESPONSE");
+if (!res.ok || !settlement || !quoted) throw new Error(`not served: ${res.status} ${await res.text()}`);
+const response = await res.json();
+const paymentHash = decodePaymentResponseHeader(settlement).transaction;
+console.log(`[buyer] paid ${quoted.amount} stroops of USDC: ${EXPLORER}/${paymentHash}`);
+console.log("[buyer] answer:", response);
+
+// The seller names the hash, so look it up before relying on it.
+async function balanceChanges(hash: string): Promise<BalanceChange[]> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const found = await fetch(`${HORIZON}/transactions/${hash}/operations`);
+    if (found.ok) {
+      const page = (await found.json()) as { _embedded: { records: { asset_balance_changes?: BalanceChange[] }[] } };
+      return page._embedded.records.flatMap((r) => r.asset_balance_changes ?? []);
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  throw new Error(`payment ${hash} is not on the ledger`);
 }
+const payment = {
+  from: keypair.publicKey(),
+  to: quoted.payTo,
+  amount: BigInt(quoted.amount),
+  assetCode: "USDC",
+  assetIssuer: USDC_ISSUER,
+};
+if (!paid(await balanceChanges(paymentHash), payment)) throw new Error(`${paymentHash} is not my payment`);
 
-export class VerifiedBuyer {
-  private sellerUrl: string;
-  private verityApiUrl: string;
-  private trustedKeeperPublicKey: string;
-  private networkPassphrase: string;
-  private escrowGateContractId: string;
+const id = res.headers.get("X-Verity-Submission-Id");
+if (!id) throw new Error("the seller took the payment and bonded nothing");
+const verity = new VerityClient({
+  apiUrl: verityUrl,
+  signer: keypair,
+  networkPassphrase: deployment.network_passphrase,
+  escrowGateContractId: deployment.escrow_gate_contract_id,
+});
+console.log(`[buyer] submission ${id}`);
 
-  constructor(opts: BuyerOptions) {
-    this.sellerUrl = opts.sellerUrl.replace(/\/$/, "");
-    this.verityApiUrl = opts.verityApiUrl.replace(/\/$/, "");
-    this.trustedKeeperPublicKey = opts.trustedKeeperPublicKey;
-    this.networkPassphrase = opts.networkPassphrase ?? "Test SDF Network ; September 2015";
-    this.escrowGateContractId = opts.escrowGateContractId ?? "";
-  }
+if (process.env.CHALLENGE === "true") await challenge(id);
 
-  public async requestAndVerify(
-    inputText: string,
-    opts: { paymentTxHash?: string; pollTimeoutMs?: number } = {}
-  ) {
-    console.log(`[x402 buyer] 1. Requesting paid API: ${this.sellerUrl}/api/analyze`);
-    const initialRes = await fetch(`${this.sellerUrl}/api/analyze`, {
+const detail = await verity.waitForVerdict(id, { timeoutMs: 20 * 60_000 });
+const attestation = verifyAttestation(await verity.waitForAttestation(id, { timeoutMs: 5 * 60_000 }), {
+  trustedSigner: deployment.attestation_public_key,
+  networkPassphrase: deployment.network_passphrase,
+  escrowGateContractId: deployment.escrow_gate_contract_id,
+  submissionId: id,
+});
+const wrong = mismatches(attestation, detail.submission, { paymentHash, seller: quoted.payTo, input, response });
+if (wrong.length > 0) throw new Error(`the verdict is not about my purchase: ${wrong.join("; ")}`);
+console.log(`[buyer] attestation verified. Verdict: ${detail.submission.status}`);
+if (detail.submission.finalize_tx_hash) console.log(`[buyer] ${EXPLORER}/${detail.submission.finalize_tx_hash}`);
+
+/** Disputes the answer with the buyer's own bond (in the deployment's bond
+ * asset). Only useful while the challenge window is open. */
+async function challenge(submissionId: string) {
+  const call = async (path: string, body: unknown) => {
+    const out = await fetch(`${verityUrl}${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: inputText }),
+      headers: { "content-type": "application/json", authorization: `Bearer ${await verity.getToken()}` },
+      body: JSON.stringify(body),
     });
-
-    if (initialRes.status !== 402) {
-      throw new Error(`Expected HTTP 402 from seller, got ${initialRes.status}`);
-    }
-
-    const paymentSpec = await initialRes.json();
-    console.log(`[x402 buyer] 2. Received 402 Payment Required:`, paymentSpec);
-
-    // In a live integration, the buyer's wallet signs and submits an x402 payment
-    // transaction to Stellar testnet. Here we use either the provided tx hash or generate
-    // a deterministic testnet payment hash.
-    const paymentTxHash =
-      opts.paymentTxHash ??
-      Buffer.from(Keypair.random().rawPublicKey()).toString("hex");
-
-    console.log(`[x402 buyer] 3. Submitting payment tx: ${paymentTxHash}`);
-    const paidRes = await fetch(`${this.sellerUrl}/api/analyze`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `x402 tx=${paymentTxHash}`,
-      },
-      body: JSON.stringify({ text: inputText }),
-    });
-
-    if (!paidRes.ok) {
-      throw new Error(`Paid request failed: ${paidRes.status} ${await paidRes.text()}`);
-    }
-
-    const responseBody = await paidRes.json();
-    const submissionId = paidRes.headers.get("x-verity-submission-id");
-    const escrowRefHeader = paidRes.headers.get("x-verity-escrow-ref");
-
-    if (!submissionId) {
-      throw new Error("Seller returned paid response without X-Verity-Submission-Id header");
-    }
-
-    console.log(`[x402 buyer] 4. Received response with submission ID: ${submissionId}`);
-    console.log(`[x402 buyer]    Response body:`, responseBody);
-
-    // Ensure config details (contract ID, passphrase) are loaded
-    if (!this.escrowGateContractId) {
-      const cfgRes = await fetch(`${this.verityApiUrl}/v1/config`);
-      const cfg = await cfgRes.json();
-      this.escrowGateContractId = cfg.escrow_gate_contract_id;
-      this.networkPassphrase = cfg.network_passphrase;
-    }
-
-    // 5. Poll submission until terminal
-    console.log(`[x402 buyer] 5. Polling Verity submission ${submissionId} for verdict...`);
-    const deadline = Date.now() + (opts.pollTimeoutMs ?? 60_000);
-    let terminalSubmission: any = null;
-
-    while (Date.now() < deadline) {
-      const subRes = await fetch(`${this.verityApiUrl}/v1/submissions/${submissionId}`);
-      if (subRes.ok) {
-        const sub = await subRes.json();
-        if (sub.status !== "pending" && sub.status !== "disputed") {
-          terminalSubmission = sub;
-          break;
-        }
-      }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-
-    if (!terminalSubmission) {
-      console.log(`[x402 buyer] Submission ${submissionId} still in flight or open challenge window.`);
-      return {
-        paidResponse: responseBody,
-        submissionId,
-        paymentTxHash,
-        terminal: false,
-      };
-    }
-
-    console.log(`[x402 buyer] 6. Terminal verdict reached: ${terminalSubmission.status}`);
-
-    // 6. Fetch attestation and cryptographically verify
-    const attRes = await fetch(`${this.verityApiUrl}/v1/submissions/${submissionId}/attestation`);
-    if (!attRes.ok) {
-      throw new Error(`Failed to fetch attestation: HTTP ${attRes.status}`);
-    }
-
-    const attestation: AttestationResponse = await attRes.json();
-    const expectedEscrowRef = txHashToEscrowRef(paymentTxHash);
-    const expectedOutputHash = canonicalHash(responseBody);
-
-    const verification = verifyAttestation(attestation, {
-      trustedSigner: this.trustedKeeperPublicKey,
-      networkPassphrase: this.networkPassphrase,
-      escrowGateContractId: this.escrowGateContractId,
-      submissionId,
-      expectedEscrowRef,
-      expectedOutputHash,
-    });
-
-    console.log(`[x402 buyer] 7. Attestation verified successfully!`);
-    console.log(`[x402 buyer]    Verdict: ${verification.verdict}`);
-    console.log(`[x402 buyer]    Bound Escrow Ref (Payment Hash): ${verification.subject.escrow_ref}`);
-
-    return {
-      paidResponse: responseBody,
-      submissionId,
-      paymentTxHash,
-      terminal: true,
-      verdict: verification.verdict,
-      verification,
-    };
+    const data = (await out.json()) as Record<string, string>;
+    if (!out.ok) throw new Error(`${path}: ${out.status} ${data.error}`);
+    return data;
+  };
+  try {
+    const bond = process.env.CHALLENGE_BOND_STROOPS ?? "50000000";
+    const built = await call(`/v1/submissions/${submissionId}/challenge`, { bond });
+    const tx = TransactionBuilder.fromXDR(built.unsigned_transaction_xdr, deployment.network_passphrase);
+    tx.sign(keypair);
+    const sent = await call(`/v1/submissions/${submissionId}/challenge/relay`, { signed_transaction_xdr: tx.toXDR() });
+    console.log(`[buyer] challenged: ${EXPLORER}/${sent.tx_hash}`);
+  } catch (err) {
+    console.log(`[buyer] no challenge opened: ${(err as Error).message}`);
   }
-}
-
-if (process.argv[1]?.endsWith("buyer.ts")) {
-  const sellerUrl = process.env.SELLER_URL ?? "http://localhost:4020";
-  const verityApiUrl = process.env.VERITY_API_URL ?? "http://localhost:3001";
-  const trustedKeeperPublicKey = process.env.TRUSTED_KEEPER_PUBLIC_KEY;
-
-  if (!trustedKeeperPublicKey) {
-    console.error("TRUSTED_KEEPER_PUBLIC_KEY environment variable required");
-    process.exit(1);
-  }
-
-  const buyer = new VerifiedBuyer({
-    sellerUrl,
-    verityApiUrl,
-    trustedKeeperPublicKey,
-  });
-
-  buyer
-    .requestAndVerify("The quick brown fox jumps over the lazy dog")
-    .then((result) => {
-      console.log("[x402 buyer] Finished:", result);
-    })
-    .catch((err) => {
-      console.error("[x402 buyer] Error:", err);
-      process.exit(1);
-    });
 }

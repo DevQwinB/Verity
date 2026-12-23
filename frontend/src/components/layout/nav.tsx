@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { List, X } from "@phosphor-icons/react/dist/ssr";
@@ -8,8 +8,10 @@ import { cn } from "../../lib/utils";
 import { ThemeToggle } from "../theme-toggle";
 import { useWallet } from "../wallet-provider";
 import { truncateMiddle } from "../../lib/format";
-import { FREIGHTER_INSTALL_URL } from "../../lib/config";
+import { FREIGHTER_INSTALL_URL, networkLabel } from "../../lib/config";
 import { Button } from "../ui/button";
+import { LiveStatus } from "../live-status";
+import { ExternalLink } from "@/components/ui/external-link";
 
 const LINKS = [
   { href: "/submissions", label: "Submissions" },
@@ -17,12 +19,28 @@ const LINKS = [
   { href: "/challenges", label: "Challenges" },
   { href: "/reports", label: "Reports" },
   { href: "/taxonomy", label: "Taxonomy" },
+  { href: "/status", label: "Status" },
+  { href: "/glossary", label: "Glossary" },
 ];
 
 export function Nav() {
   const pathname = usePathname();
-  const { account, connecting, problem, login, logout, dismissProblem } = useWallet();
+  const { account, restoring, connecting, networkOk, problem, login, logout, dismissProblem } = useWallet();
   const [menuOpen, setMenuOpen] = useState(false);
+  const persistentProblem = problem?.code === "wrong-network" && !networkOk;
+  const toggleRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+        toggleRef.current?.focus();
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [menuOpen]);
 
   return (
     <header className="sticky top-0 z-20 border-b border-border-subtle bg-surface/90 backdrop-blur">
@@ -30,9 +48,9 @@ export function Nav() {
         <div className="flex items-center gap-6">
           <Link href="/" className="flex items-center gap-2 text-sm font-semibold tracking-tight text-text-primary">
             Verity
-            {/* Every balance and transaction here is test-network: say so everywhere. */}
+            {/* Which network the balances and transactions are on: say so everywhere. */}
             <span className="rounded-full border border-border-strong px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
-              Testnet
+              {networkLabel()}
             </span>
           </Link>
           <nav aria-label="Main" className="hidden items-center gap-1 md:flex">
@@ -59,7 +77,14 @@ export function Nav() {
         </div>
         <div className="flex items-center gap-2 sm:gap-3">
           <ThemeToggle />
-          {account ? (
+          <LiveStatus message={connecting ? "Connecting..." : ""} />
+          {restoring ? (
+            // Inert while the session is still being checked: "Connect wallet"
+            // here would start a sign-in nobody may need.
+            <Button variant="secondary" disabled aria-busy="true">
+              Checking session...
+            </Button>
+          ) : account ? (
             <div className="flex items-center gap-2">
               <span className="hidden font-mono text-xs text-text-secondary sm:inline">
                 {truncateMiddle(account, 4, 4)}
@@ -69,11 +94,12 @@ export function Nav() {
               </Button>
             </div>
           ) : (
-            <Button variant="primary" onClick={login} disabled={connecting}>
+            <Button variant="primary" onClick={login} disabled={connecting} aria-busy={connecting}>
               {connecting ? "Connecting..." : "Connect wallet"}
             </Button>
           )}
           <Button
+            ref={toggleRef}
             variant="ghost"
             className="px-2 md:hidden"
             aria-label={menuOpen ? "Close menu" : "Open menu"}
@@ -113,29 +139,37 @@ export function Nav() {
       )}
 
       {problem && (
-        <div role="alert" className="border-t border-border-subtle bg-surface-raised">
+        <div
+          role="alert"
+          className={cn(
+            "border-t",
+            problem.code === "wrong-network"
+              ? "border-status-pending/40 bg-status-pending/15"
+              : "border-border-subtle bg-surface-raised"
+          )}
+        >
           <div className="mx-auto flex max-w-7xl items-start justify-between gap-4 px-4 py-3 text-sm sm:px-6 lg:px-8">
             <p className="text-text-primary">
               {problem.message}{" "}
               {problem.code === "not-installed" && (
-                <a
+                <ExternalLink
                   href={FREIGHTER_INSTALL_URL}
-                  target="_blank"
-                  rel="noreferrer"
                   className="text-accent underline-offset-2 hover:underline"
                 >
                   Install Freighter
-                </a>
+                </ExternalLink>
               )}
             </p>
-            <button
-              type="button"
-              onClick={dismissProblem}
-              aria-label="Dismiss"
-              className="shrink-0 rounded-md p-1 text-text-tertiary transition-colors hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent"
-            >
-              <X size={16} />
-            </button>
+            {!persistentProblem && (
+              <button
+                type="button"
+                onClick={dismissProblem}
+                aria-label="Dismiss"
+                className="shrink-0 rounded-md p-1 text-text-tertiary transition-colors hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                <X size={16} />
+              </button>
+            )}
           </div>
         </div>
       )}

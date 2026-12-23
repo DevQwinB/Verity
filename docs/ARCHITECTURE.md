@@ -1,7 +1,7 @@
 # Architecture
 
 A map of the code for contributors. The README says what Verity does and what
-it does not prove; [`prd-01-zkml-agent-truth.md`](../prd-01-zkml-agent-truth.md)
+it does not prove; [`docs/PRD.md`](PRD.md)
 is the product document. This file says where each responsibility lives and
 which rules you must not break when you touch it.
 
@@ -41,9 +41,14 @@ chain wins, and the backend should reconcile to it.
 | Crate | Role |
 |---|---|
 | `common` | Shared types (`SubmissionRecord`, `ConfigRecord`, `Verdict`, `Resolution`, `ResolutionMethod`, `TaskType`, …) and the single `Error` enum. |
-| `escrow-gate` | The core. Holds bonds and stakes, records submissions, replay votes and challenges, and computes verdicts. Entrypoints: `submit`, `register_reexecutor`, `withdraw_stake`, `attest_replay`, `release_attestation_lock`, `open_challenge`, `resolve_challenge`, `finalize`, `slash`, admin `update_config` / `set_reexecutor_approved`, and getters. |
-| `zk-verifier-registry` | Deployed **empty** as the Phase 2 anchor. `escrow-gate` rejects the ZK resolution method outright, so nothing can report a ZK-verified result. |
-| `example-marketplace-escrow` | Reference integration only. Not deployed. |
+| `escrow-gate` | The core. Holds bonds and stakes, records submissions, replay votes and challenges, and computes verdicts. Entrypoints: `submit`, `register_reexecutor`, `withdraw_stake`, `attest_replay`, `release_attestation_lock`, `open_challenge`, `resolve_challenge`, `finalize`, `slash`, admin `update_config` / `set_reexecutor_approved` / `propose_admin` / `set_treasury`, `accept_admin` for a proposed admin, and getters. Forfeited bonds and slashed stake are paid to a treasury address, which starts as the admin. |
+| `zk-verifier-registry` | Deployed **empty** as the Phase 2 anchor. `escrow-gate` rejects the ZK resolution method outright, so nothing can report a ZK-verified result. Its admin role moves with the same `propose_admin` / `accept_admin` pair. |
+| `example-marketplace-escrow` | Reference escrow integration; no real external marketplace is integrated. `scripts/deploy_testnet.sh` deploys it alongside `escrow-gate`, and `escrow-honest` / `escrow-dishonest` in `backend/src/smoke/run.ts` exercise a payout and a refund. Binds submissions via `escrow_ref`: `sha256` of the marketplace's own address (as XDR) followed by the big-endian `u64` escrow ID, so a submission made for one instance cannot release another's escrow. Clients read it from the read-only `escrow_ref(escrow_id)` view rather than encoding it themselves. |
+
+EscrowGate v2, a separate contract that can also settle a challenge by a RISC
+Zero proof, is designed in
+[`PROOF_SETTLED_DISPUTES.md`](PROOF_SETTLED_DISPUTES.md). It is in review and
+not deployed; nothing above changes until it is.
 
 Rules that hold in the contract and must keep holding (PRD §8; the proptest
 model in `escrow-gate/src/test/proptest_model.rs` covers consensus):
@@ -70,7 +75,7 @@ already in flight.
 | `config/` | Environment parsing and network setup. |
 | `chain/` | The only code that talks to Soroban. `clients.ts` (generated-binding clients), `rpc.ts`, `actions.ts` (read a submission, finalize, resolve, release lock, contract-error naming), `keeper.ts`, `mappers.ts` (chain enums ↔ DB enums), `canonical.ts`, `config.ts`. |
 | `workers/indexer.ts` | Polls `getEvents` from a cursor stored in `chain_cursor`, mirrors submissions, votes, challenges and verdicts into Postgres, triggers assignment, and finalises early when a bonded consensus exists. |
-| `workers/scheduler.ts` | Periodic sweep: finalise submissions whose window elapsed, resolve challenges, settle (release attestation locks so wrong-side voters are slashed), export attestations, top up assignments. |
+| `workers/scheduler.ts` | Periodic sweep: finalise submissions whose window elapsed, resolve challenges, settle (release attestation locks, wrong-side voters first so they are slashed before winners are paid, then claim any reward still owed to winners), export attestations, top up assignments. |
 | `modules/submissions/` | Build `submit()`, relay, list/get, `verdict.ts` (**the single writer** of a terminal verdict). |
 | `modules/reexecutors/` | Register/withdraw/sync, `assignment.ts` (deterministic, auditable selection), the work queue that agents poll. |
 | `modules/challenges/` | Build `open_challenge()`, relay, list. |
@@ -90,7 +95,7 @@ Every state-changing user call has three steps:
    EscrowGate call it was built for and refuses any other transaction.
 
 The backend signs only with the **keeper** key, for `finalize`,
-`resolve_challenge` and `release_attestation_lock`. The keeper holds no
+`resolve_challenge`, `release_attestation_lock` and `claim_voter_reward`. The keeper holds no
 authority over verdicts: those calls are permissionless on-chain, and the
 contract re-derives the outcome itself. `chain/actions.ts` has a local copy of
 the consensus arithmetic, used only to decide whether sending a transaction is
@@ -143,8 +148,14 @@ The indexer (`backend/src/workers/indexer.ts`) mirrors on-chain contract events 
   *Consequence:* A dashboard row stuck `pending` while the chain is finalised will be repaired on the next reconcile pass, but `reconcileOnce` does not backfill votes, challenges, slashes, or untracked submissions.
 - **Settlement grace period for missing votes:** When a submission is settled, `settleOnce` waits up to `SETTLE_GRACE_S = 600` seconds for all on-chain votes to be indexed. Once this grace period expires, it settles with whatever votes have been recorded.
   *Consequence:* A missing vote row can leave an attestation listing fewer votes than the contract actually holds on-chain; unindexed voter locks must be released manually via `release_attestation_lock()`.
+- **Settlement grace period for voter rewards:** After the locks are released, `settleOnce` simulates `claim_voter_reward` for each winning voter and sends it only when something is owed. A failed claim is retried on later ticks for the same `SETTLE_GRACE_S`, then settlement goes ahead without it.
+  *Consequence:* A reward whose claim kept failing stays in the contract until anyone calls `claim_voter_reward()`; it is always paid to the voter.
 
 ### Re-executor agent (`reexecutor-agent/src/`)
+
+`worker.ts` holds every voting decision and takes its dependencies as
+arguments, so it is tested with fakes; `index.ts` only reads the environment,
+logs in, builds the contract client and runs the loop.
 
 Each agent holds one staked account's secret key and loops:
 
@@ -152,9 +163,10 @@ Each agent holds one staked account's secret key and loops:
    what marks the worker online; only online workers are assigned.
 2. Fetch the declared artifacts by content hash.
 3. **Deterministic tasks:** `sandbox/runner.ts` runs the function in
-   `quickjs-emscripten` (WebAssembly) inside a worker thread with fixed
-   memory, stack and tick limits, no clock and no randomness. Exceeding a
-   limit is a mismatch, identically on every host.
+   fuel-instrumented `quickjs-emscripten` (WebAssembly) inside a worker thread
+   with fixed memory, stack and WebAssembly fuel limits, no clock and no
+   randomness. Exceeding a limit — in bytecode or native builtins — is a
+   mismatch, identically on every host.
 4. **Retrieval tasks:** `sandbox/retrieval.ts` re-fetches the declared URL
    with a private-address guard, retrying for a bounded time before concluding
    the target is at fault.
@@ -174,8 +186,30 @@ Docker-free dev under `.pgdata/`. Tables: `marketplace`, `submission`,
 `submission_artifact`, `reexecutor`, `replay`, `spot_check`, `challenge`,
 `zk_proof`, `attestation_export`, `slashing_event`, `webhook_subscription`,
 `webhook_delivery`, `chain_cursor`.
-`replay.assignment_seed` stores the seed so anyone can reproduce an
-assignment.
+Assignments can be recomputed by anyone, see below.
+
+**Recomputing an assignment.** When the backend adopts a submission it stores
+the hash of the ledger the submit transaction is in as
+`submission.assignment_entropy`; nobody knows it when signing, so an agent
+cannot choose its spot-checker by trying drafts. All hashes below are SHA-256
+of the UTF-8 string, written as lowercase hex. `GET /v1/submissions/:id`
+returns every field named here.
+
+1. Take `chain_submission_id` and the submit transaction `chain_tx_hash`. Ask
+   any RPC for the transaction's ledger (`getTransaction`) and that ledger's
+   hash (`getLedgers`); it must equal `assignment_entropy`.
+2. `seed = sha256("<chain_submission_id>|<ledger hash>")`. It must equal the
+   `assignment_seed` of every `replays[]` and `spot_checks[]` row. (Submissions
+   assigned before this was introduced have no entropy and keep
+   `sha256("<submission id>|<chain_submission_id>")`.)
+3. `candidate_accounts` on a row lists the re-executors that were eligible and
+   online at that moment, ordered by `sha256("<seed>|<account>")` ascending.
+   Sort them again to check the order. The submitting agent is never in it.
+4. A row's re-executor is the first account in that order that did not already
+   hold a row of that kind for the submission when it was picked.
+
+Which accounts were online is the backend's own record and cannot be re-derived
+from the chain.
 
 ### Frontend (`frontend/`)
 
@@ -199,7 +233,7 @@ submit() + agent bond ──▶ SubmissionCreated event ──▶ indexer mirror
         │        mismatch → escalate this and the agent's other pending
         │                   submissions to a full quorum
         │
-        └─ anyone ─ open_challenge() + bond (while the window is open)
+        └─ anyone but the agent ─ open_challenge() + bond (while the window is open)
                          → resolve_challenge() by re-execution consensus
                            (the ZK method is rejected in Phase 1)
 
@@ -209,8 +243,8 @@ window elapsed ──▶ finalize() ──▶ one of:
     slashed             (consensus)        agent bond forfeited
     expired_unverified  (window elapsed)   nothing established; all bonds returned
 
-then: release_attestation_lock() per voter ──▶ wrong-side voters slashed,
-      stake unlocked ──▶ signed attestation exported, webhook fired
+then: release_attestation_lock() per voter, wrong side first ──▶ wrong-side
+      voters slashed, stake unlocked ──▶ claim_voter_reward() for winners still owed ──▶ signed attestation exported, webhook fired
 ```
 
 Database `submission.status`: `pending`, `verified`, `disputed`, `slashed`,
@@ -244,7 +278,8 @@ These are stated in the README; they shape what is safe to change.
 - One backend instance runs the indexer and keeper. Do not add a second with
   workers on.
 - Artifacts live on the backend's local disk.
-- Webhooks are delivered once with no retry.
+- Webhook delivery gives up after 8 attempts (about two hours of exponential
+  backoff); there is no delivery-history API.
 - Assignment is uniform, not stake-weighted, and only picks online workers.
 - Only `deterministic` and `retrieval` tasks are accepted. `submit()` rejects
   `unverifiable` with `InvalidTaskType`: Phase 1 has no verification path for

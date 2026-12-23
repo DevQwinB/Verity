@@ -4,18 +4,22 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/index.test.ts",
-    "seller": "tsx src/seller.ts",
-    "buyer": "tsx src/buyer.ts"
+    "test": "tsx --test \"src/**/*.test.ts\"",
+    "accounts": "tsx src/setup.ts",
+    "seller": "tsx --env-file-if-exists=.env src/seller.ts",
+    "buyer": "tsx --env-file-if-exists=.env src/buyer.ts"
   },
   "dependencies": {
-    "@stellar/stellar-sdk": "^17.2.1"
+    "@stellar/stellar-sdk": "^17.5.0",
+    "@verity/sdk": "workspace:*",
+    "@x402/core": "2.35.0",
+    "@x402/fetch": "2.35.0",
+    "@x402/stellar": "2.35.0"
   },
   "devDependencies": {
-    "@types/node": "^22.20.3",
-    "tsx": "^4.23.15",
+    "@types/node": "^25.9.12",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.3"
   }
 }

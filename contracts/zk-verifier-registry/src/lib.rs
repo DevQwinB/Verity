@@ -2,14 +2,26 @@
 
 mod events;
 
-use events::{ProofVerified, VerifierDeregistered, VerifierRegistered};
-use soroban_sdk::{contract, contractimpl, contracttype, vec, Address, Bytes, Env, IntoVal, Symbol, Vec};
+use events::{
+    AdminChanged, AdminProposed, ProofVerified, VerifierDeregistered, VerifierRegistered,
+};
+use soroban_sdk::{
+    contract, contractimpl, contracttype, vec, Address, Bytes, Env, IntoVal, Symbol, Vec,
+};
 use verity_common::Error;
+
+// Read back with `stellar contract info meta --wasm <file>`. SEP-46 defines
+// no registry of meta keys and SEP-47 only `sep`, so these are Verity's own.
+// The name and version come from this crate's Cargo.toml.
+soroban_sdk::contractmeta!(key = "Description", val = "Verity ZkVerifierRegistry: maps a proof system to the verifier contract that checks its proofs");
+soroban_sdk::contractmeta!(key = "verity_contract", val = env!("CARGO_PKG_NAME"));
+soroban_sdk::contractmeta!(key = "verity_version", val = env!("CARGO_PKG_VERSION"));
 
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
     Admin,
+    PendingAdmin,
     Verifier(Symbol),
     VerifierList,
 }
@@ -38,9 +50,13 @@ impl ZkVerifierRegistry {
     }
 
     /// Additive-only, admin-gated capability grant: which proof systems
-    /// *exist*. EscrowGate does not consult this registry in Phase 1 — its
-    /// resolve_challenge rejects ZkProof outright — so registering a verifier
-    /// here cannot decide a dispute.
+    /// *exist*, and which contract verifies each. EscrowGate v1 never consults
+    /// this registry (its resolve_challenge rejects ZkProof outright).
+    /// EscrowGate v2 reads it as a directory, once, when a provable submission
+    /// is made: it calls `get_verifier("risc0_g16")` and freezes that address
+    /// for the submission. Registering, replacing or deregistering a verifier
+    /// here therefore only affects submissions made afterwards, and cannot
+    /// decide a dispute on one already made.
     pub fn register_verifier(
         e: Env,
         admin: Address,
@@ -66,7 +82,11 @@ impl ZkVerifierRegistry {
         e.storage().instance().set(&DataKey::VerifierList, &list);
         bump_instance(&e);
 
-        VerifierRegistered { proof_system, verifier_contract }.publish(&e);
+        VerifierRegistered {
+            proof_system,
+            verifier_contract,
+        }
+        .publish(&e);
         Ok(())
     }
 
@@ -90,7 +110,9 @@ impl ZkVerifierRegistry {
                 new_list.push_back(sym);
             }
         }
-        e.storage().instance().set(&DataKey::VerifierList, &new_list);
+        e.storage()
+            .instance()
+            .set(&DataKey::VerifierList, &new_list);
         bump_instance(&e);
 
         VerifierDeregistered { proof_system }.publish(&e);
@@ -104,6 +126,10 @@ impl ZkVerifierRegistry {
     /// this performs a real cross-contract call into the registered verifier
     /// and returns its boolean unmodified; the registry never fabricates a
     /// result itself.
+    ///
+    /// This is the generic `bool` path, and EscrowGate v2 does not use it: the
+    /// RISC Zero verifier reports a bad proof as a contract error, not
+    /// `false`, so v2 calls the verifier address it froze at submit directly.
     pub fn verify_proof(
         e: Env,
         proof_system: Symbol,
@@ -125,15 +151,80 @@ impl ZkVerifierRegistry {
         );
 
         if accepted {
-            ProofVerified { proof_system, submission_id }.publish(&e);
+            ProofVerified {
+                proof_system,
+                submission_id,
+            }
+            .publish(&e);
         }
         Ok(accepted)
     }
 
-    pub fn is_registered(e: Env, proof_system: Symbol) -> bool {
+    /// First half of handing the admin role to another address, as in
+    /// EscrowGate. Nothing changes hands until that address calls
+    /// `accept_admin`, and a later proposal replaces this one.
+    pub fn propose_admin(e: Env, admin: Address, new_admin: Address) -> Result<(), Error> {
+        Self::require_admin(&e, &admin)?;
         e.storage()
             .instance()
-            .has(&DataKey::Verifier(proof_system))
+            .set(&DataKey::PendingAdmin, &new_admin);
+        bump_instance(&e);
+
+        AdminProposed {
+            proposed_admin: new_admin,
+            admin,
+        }
+        .publish(&e);
+        Ok(())
+    }
+
+    /// Second half: the proposed address takes the role. Only that address
+    /// can call this, and it has to sign.
+    pub fn accept_admin(e: Env, new_admin: Address) -> Result<(), Error> {
+        let old_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(Error::NoPendingAdmin)?;
+        new_admin.require_auth();
+        if new_admin != pending {
+            return Err(Error::NotPendingAdmin);
+        }
+        e.storage().instance().set(&DataKey::Admin, &new_admin);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+        bump_instance(&e);
+
+        AdminChanged {
+            new_admin,
+            old_admin,
+        }
+        .publish(&e);
+        Ok(())
+    }
+
+    pub fn get_admin(e: Env) -> Option<Address> {
+        e.storage().instance().get(&DataKey::Admin)
+    }
+
+    /// The address a `propose_admin` is waiting on, if there is one.
+    pub fn get_pending_admin(e: Env) -> Option<Address> {
+        e.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    pub fn is_registered(e: Env, proof_system: Symbol) -> bool {
+        e.storage().instance().has(&DataKey::Verifier(proof_system))
+    }
+
+    /// The verifier contract registered for `proof_system`, or `None` for a
+    /// name never registered or since deregistered. Read-only, and needs no
+    /// auth: it is the address `verify_proof` would call.
+    pub fn get_verifier(e: Env, proof_system: Symbol) -> Option<Address> {
+        e.storage().instance().get(&DataKey::Verifier(proof_system))
     }
 
     pub fn list_verifiers(e: Env) -> Vec<Symbol> {

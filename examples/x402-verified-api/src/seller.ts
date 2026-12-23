@@ -1,252 +1,152 @@
-import http from "node:http";
-import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
-import { canonicalJson, txHashToEscrowRef } from "./common.js";
+/**
+ * An x402-protected endpoint that bonds each answer it sells on Verity.
+ *
+ * Order matters: check the request, verify the payment, compute, settle, and
+ * only then submit, because the submission carries the settlement hash.
+ */
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { pathToFileURL } from "node:url";
+import { Keypair } from "@stellar/stellar-sdk";
+import { VerityClient } from "@verity/sdk";
+import {
+  decodePaymentSignatureHeader,
+  encodePaymentRequiredHeader,
+  encodePaymentResponseHeader,
+} from "@x402/core/http";
+import { HTTPFacilitatorClient, x402ResourceServer } from "@x402/core/server";
+import { ExactStellarScheme } from "@x402/stellar/exact/server";
+import { analyze, FUNCTION_SOURCE, parseInput, type Input } from "./analyze.js";
 
-export const DETERMINISTIC_FUNCTION_SOURCE = `
-const words = String(input.text || "").trim().split(/\\s+/).filter(Boolean);
-return {
-  word_count: words.length,
-  sentiment: words.length % 2 === 0 ? "positive" : "neutral",
-  input_hash_prefix: words[0] || "empty"
-};
-`;
+const NETWORK = "stellar:testnet";
 
 export interface SellerOptions {
-  port?: number;
-  sellerKeypair: Keypair;
-  verityApiUrl: string;
-  simulateWrongResult?: boolean;
+  keypair: Keypair;
+  verityUrl: string;
+  facilitatorUrl: string;
+  price: string;
+  /** Stroops of the bond asset posted on each answer, at least. */
+  minBond: bigint;
+  /** For the demonstration: sell a wrong answer. */
+  cheat: boolean;
 }
 
-export function executeDeterministicFunction(input: { text: string }): Record<string, unknown> {
-  const words = String(input.text || "").trim().split(/\s+/).filter(Boolean);
-  return {
-    word_count: words.length,
-    sentiment: words.length % 2 === 0 ? "positive" : "neutral",
-    input_hash_prefix: words[0] || "empty",
-  };
-}
+export async function startSeller(opts: SellerOptions, port: number) {
+  const payments = new x402ResourceServer(new HTTPFacilitatorClient({ url: opts.facilitatorUrl })).register(
+    NETWORK,
+    new ExactStellarScheme()
+  );
+  await payments.initialize();
+  const requirements = await payments.buildPaymentRequirements({
+    scheme: "exact",
+    network: NETWORK,
+    payTo: opts.keypair.publicKey(),
+    price: opts.price,
+  });
 
-export class VerifiedSeller {
-  private server: http.Server | null = null;
-  private sellerKeypair: Keypair;
-  private verityApiUrl: string;
-  private simulateWrongResult: boolean;
-  private token: string | null = null;
-
-  constructor(opts: SellerOptions) {
-    this.sellerKeypair = opts.sellerKeypair;
-    this.verityApiUrl = opts.verityApiUrl.replace(/\/$/, "");
-    this.simulateWrongResult = opts.simulateWrongResult ?? false;
-  }
-
-  private async callBackend<T = any>(
-    path: string,
-    opts: { token?: string; body?: unknown; method?: string } = {}
-  ): Promise<T> {
-    const res = await fetch(`${this.verityApiUrl}${path}`, {
-      method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
-      headers: {
-        ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
-        ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
-      },
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  // One at a time: two submissions signed at once would use one sequence number.
+  let queue: Promise<unknown> = Promise.resolve();
+  function bond(paymentHash: string, price: string, input: Input, output: unknown): Promise<string> {
+    const run = queue.then(async () => {
+      const verity = new VerityClient({ apiUrl: opts.verityUrl, signer: opts.keypair });
+      const { agent_bond_min_bps } = await verity.getConfig();
+      const share = (BigInt(price) * BigInt(agent_bond_min_bps) + 9_999n) / 10_000n;
+      const submitted = await verity.submit({
+        escrowRef: paymentHash,
+        taskType: "deterministic",
+        input,
+        functionSource: FUNCTION_SOURCE,
+        claimedOutput: output,
+        escrowValue: price,
+        bondAmount: String(share > opts.minBond ? share : opts.minBond),
+        idempotencyKey: `x402-${paymentHash}`,
+      });
+      console.log(`[seller] bonded answer: submission ${submitted.id}, submit tx ${submitted.txHash}`);
+      return submitted.id;
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`${path} -> ${res.status}: ${JSON.stringify(data)}`);
-    return data as T;
+    queue = run.catch(() => {});
+    return run;
   }
 
-  private async login(): Promise<string> {
-    const cfg = await this.callBackend<{ network_passphrase: string }>("/v1/config");
-    const { transaction } = await this.callBackend<{ transaction: string }>(
-      `/auth?account=${this.sellerKeypair.publicKey()}`
+  async function askForPayment(res: ServerResponse, error?: string) {
+    const required = await payments.createPaymentRequiredResponse(
+      requirements,
+      { url: "/api/analyze", description: "Text analysis, bonded on Verity", mimeType: "application/json" },
+      error
     );
-    const tx = TransactionBuilder.fromXDR(transaction, cfg.network_passphrase);
-    tx.sign(this.sellerKeypair);
-    const { token } = await this.callBackend<{ token: string }>("/auth", {
-      body: { transaction: tx.toXDR() },
+    res.writeHead(402, {
+      "content-type": "application/json",
+      "PAYMENT-REQUIRED": encodePaymentRequiredHeader(required),
     });
-    this.token = token;
-    return token;
+    res.end(JSON.stringify(required));
   }
 
-  private async uploadArtifact(content: string): Promise<{ content_hash: string; storage_ref: string }> {
-    if (!this.token) await this.login();
-    return this.callBackend("/v1/artifacts", {
-      token: this.token!,
-      body: { content_base64: Buffer.from(content).toString("base64") },
-    });
-  }
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    if (req.method !== "POST" || req.url !== "/api/analyze") return void res.writeHead(404).end();
 
-  public async bondAndSubmit(
-    paymentTxHash: string,
-    inputData: { text: string },
-    resultData: Record<string, unknown>
-  ): Promise<string> {
-    if (!this.token) await this.login();
-    const cfg = await this.callBackend<{
-      network_passphrase: string;
-      agent_bond_min_bps: number;
-    }>("/v1/config");
-
-    const inputJson = canonicalJson(inputData);
-    const outputJson = canonicalJson(resultData);
-
-    const input = await this.uploadArtifact(inputJson);
-    const fn = await this.uploadArtifact(DETERMINISTIC_FUNCTION_SOURCE);
-    const output = await this.uploadArtifact(outputJson);
-
-    const escrowRef = txHashToEscrowRef(paymentTxHash);
-    const idempotencyKey = `x402-${escrowRef}`;
-
-    // Price: 1 XLM = 10_000_000 stroops, bond floor at agent_bond_min_bps
-    const escrowValue = "10000000";
-    const bondAmount = "500000"; // 5% minimum bond
-
-    const created = await this.callBackend<{
-      submission: { id: string };
-      unsigned_transaction_xdr: string | null;
-      network_passphrase: string;
-    }>("/v1/submissions", {
-      token: this.token!,
-      body: {
-        escrow_ref: escrowRef,
-        task_type: "deterministic",
-        input_hash: input.content_hash,
-        input_ref: input.storage_ref,
-        claimed_output_hash: output.content_hash,
-        claimed_output_ref: output.storage_ref,
-        function_hash: fn.content_hash,
-        function_ref: fn.storage_ref,
-        escrow_value: escrowValue,
-        bond_amount: bondAmount,
-        idempotency_key: idempotencyKey,
-      },
-    });
-
-    if (created.unsigned_transaction_xdr) {
-      const tx = TransactionBuilder.fromXDR(
-        created.unsigned_transaction_xdr,
-        created.network_passphrase || cfg.network_passphrase
-      );
-      tx.sign(this.sellerKeypair);
-      await this.callBackend(`/v1/submissions/${created.submission.id}/relay`, {
-        token: this.token!,
-        body: { signed_transaction_xdr: tx.toXDR() },
-      });
+    let body = "";
+    for await (const chunk of req) {
+      body += chunk;
+      if (body.length > 16_384) return void res.writeHead(413).end();
     }
+    const input = parseInput(body);
+    if (!input) return void res.writeHead(400).end(JSON.stringify({ error: 'send {"text": "..."}' }));
 
-    return created.submission.id;
+    const header = req.headers["payment-signature"];
+    if (typeof header !== "string") return askForPayment(res);
+    const payment = decodePaymentSignatureHeader(header);
+    const accepted = payments.findMatchingRequirements(requirements, payment);
+    if (!accepted) return askForPayment(res, "payment does not match the price");
+    const verified = await payments.verifyPayment(payment, accepted);
+    if (!verified.isValid) return askForPayment(res, verified.invalidReason);
+
+    const output = analyze(input);
+    if (opts.cheat) output.word_count += 1000;
+
+    const settled = await payments.settlePayment(payment, accepted);
+    if (!settled.success) return askForPayment(res, settled.errorReason);
+    console.log(`[seller] paid: ${settled.transaction}`);
+
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      "PAYMENT-RESPONSE": encodePaymentResponseHeader(settled),
+    };
+    try {
+      headers["X-Verity-Submission-Id"] = await bond(settled.transaction, accepted.amount, input, output);
+    } catch (err) {
+      // The money has moved. The buyer still gets the answer, and no header
+      // tells it that this one is not bonded.
+      console.error(`[seller] could not bond the answer to payment ${settled.transaction}:`, err);
+    }
+    res.writeHead(200, headers).end(JSON.stringify(output));
   }
 
-  public start(port = 4020): Promise<number> {
-    return new Promise((resolve) => {
-      this.server = http.createServer(async (req, res) => {
-        if (req.method !== "POST" || req.url !== "/api/analyze") {
-          res.writeHead(404, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: "not found" }));
-          return;
-        }
-
-        const authHeader = req.headers.authorization;
-        const authMatch = authHeader?.match(/^x402\s+tx=([a-fA-F0-9]{64})/i);
-
-        if (!authMatch) {
-          // HTTP 402 Payment Required specification
-          res.writeHead(402, {
-            "content-type": "application/json",
-            "x-payment-required": "stellar:testnet",
-          });
-          res.end(
-            JSON.stringify({
-              status: 402,
-              detail: "x402 Payment Required",
-              scheme: "exact",
-              network: "stellar:testnet",
-              asset: "USDC",
-              amount: "1.00",
-              destination: this.sellerKeypair.publicKey(),
-              description: "Deterministic text sentiment analysis API",
-            })
-          );
-          return;
-        }
-
-        const paymentTxHash = authMatch[1];
-        let bodyText = "";
-        for await (const chunk of req) {
-          bodyText += chunk;
-        }
-
-        let inputJson: { text: string };
-        try {
-          inputJson = JSON.parse(bodyText);
-        } catch {
-          res.writeHead(400, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: "Invalid JSON input" }));
-          return;
-        }
-
-        try {
-          // Compute true deterministic result
-          const trueResult = executeDeterministicFunction(inputJson);
-          const resultToSend = this.simulateWrongResult
-            ? { ...trueResult, word_count: 999999, sentiment: "fraudulent" }
-            : trueResult;
-
-          // Bond and submit to Verity
-          const submissionId = await this.bondAndSubmit(paymentTxHash, inputJson, resultToSend);
-
-          res.writeHead(200, {
-            "content-type": "application/json",
-            "x-verity-submission-id": submissionId,
-            "x-verity-escrow-ref": txHashToEscrowRef(paymentTxHash),
-          });
-          res.end(JSON.stringify(resultToSend));
-        } catch (err) {
-          res.writeHead(500, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
-        }
-      });
-
-      this.server.listen(port, () => {
-        const addr = this.server?.address();
-        const actualPort = typeof addr === "object" && addr ? addr.port : port;
-        resolve(actualPort);
-      });
+  const server = createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      console.error("[seller]", err);
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
     });
-  }
-
-  public stop(): Promise<void> {
-    return new Promise((resolve) => {
-      if (this.server) {
-        this.server.close(() => resolve());
-      } else {
-        resolve();
-      }
-    });
-  }
+  });
+  await new Promise<void>((resolve) => server.listen(port, resolve));
+  return server;
 }
 
-if (process.argv[1]?.endsWith("seller.ts")) {
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const secret = process.env.SELLER_SECRET_KEY;
-  if (!secret) {
-    console.error("SELLER_SECRET_KEY environment variable required");
-    process.exit(1);
-  }
-  const sellerKeypair = Keypair.fromSecret(secret);
-  const verityApiUrl = process.env.VERITY_API_URL ?? "http://localhost:3001";
-  const simulateWrong = process.env.SIMULATE_WRONG_RESULT === "true";
-  const seller = new VerifiedSeller({
-    sellerKeypair,
-    verityApiUrl,
-    simulateWrongResult: simulateWrong,
-  });
+  if (!secret) throw new Error("SELLER_SECRET_KEY is required (see README.md)");
   const port = Number(process.env.PORT ?? 4020);
-  seller.start(port).then((actualPort) => {
-    console.log(`[x402 seller] Listening on http://localhost:${actualPort}/api/analyze`);
-    console.log(`[x402 seller] Public key: ${sellerKeypair.publicKey()}`);
-    console.log(`[x402 seller] Mode: ${simulateWrong ? "FRAUDULENT (deliberately wrong result)" : "HONEST"}`);
-  });
+  const keypair = Keypair.fromSecret(secret);
+  const cheat = process.env.SIMULATE_WRONG_RESULT === "true";
+  await startSeller(
+    {
+      keypair,
+      cheat,
+      verityUrl: process.env.VERITY_API_URL ?? "http://localhost:3001",
+      facilitatorUrl: process.env.FACILITATOR_URL ?? "https://x402.org/facilitator",
+      price: process.env.PRICE ?? "$0.10",
+      minBond: BigInt(process.env.MIN_BOND_STROOPS ?? "50000000"),
+    },
+    port
+  );
+  console.log(`[seller] ${keypair.publicKey()} on :${port}${cheat ? " (selling WRONG answers)" : ""}`);
 }
