@@ -19,7 +19,6 @@ pub trait RiscZeroVerifier {
 /// `Ok(())` only when `verifier` accepts the proof. Every refusal, including a
 /// contract error, a panic, or an address with no contract, is
 /// [`Error::ProofRejected`], so a bad seal never traps the calling transaction.
-#[allow(dead_code)] // Wired in when proof settlement lands.
 pub fn verify_receipt(
     e: &Env,
     verifier: &Address,

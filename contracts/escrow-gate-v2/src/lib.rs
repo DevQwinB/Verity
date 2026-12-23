@@ -35,7 +35,7 @@ use events::{
     Slashed, SubmissionCreated, TaskProgramRegistered, TaskProgramRetired, TreasuryChanged,
     VoterRewarded,
 };
-use soroban_sdk::{contract, contractimpl, panic_with_error, Address, BytesN, Env, Symbol};
+use soroban_sdk::{contract, contractimpl, panic_with_error, Address, Bytes, BytesN, Env, Symbol};
 use verity_common::{
     ChallengeRecord, ConfigRecord, Error, ReexecutorInfo, Resolution, ResolutionMethod,
     SubmissionRecord, TaskType, Verdict,
@@ -1032,11 +1032,9 @@ impl EscrowGateV2 {
     /// movement to finalize(), which is the single idempotent writer of
     /// terminal state (invariant 3).
     ///
-    /// Re-execution consensus is the only way to resolve a challenge in
-    /// Phase 1. `ZkProof` is rejected outright: this entrypoint carries no
-    /// proof, so honouring it would mean taking a registry's word for a proof
-    /// nobody supplied — and whoever administers that registry could then
-    /// decide any challenge (invariant 4).
+    /// Only re-execution consensus resolves a challenge here. `ZkProof` is
+    /// refused: this entrypoint carries no proof. A proof arrives through
+    /// resolve_challenge_with_proof(), which does.
     pub fn resolve_challenge(
         e: Env,
         submission_id: u64,
@@ -1065,6 +1063,64 @@ impl EscrowGateV2 {
             submission_id,
             resolution,
             method,
+        }
+        .publish(&e);
+
+        Self::finalize(e, submission_id)
+    }
+
+    /// Settles an open challenge with a RISC Zero proof instead of a vote.
+    /// Permissionless: the program (`image_id`), the input and the verifier
+    /// were all fixed at submit(), so neither the caller, the admin nor the
+    /// voters choose the outcome. A proof is accepted until the submission is
+    /// finalized.
+    ///
+    /// `seal` is what the verifier takes (selector, then proof) and `journal`
+    /// is the guest's 68 raw bytes. Cheap checks run first, and nothing is
+    /// written until the verifier has accepted.
+    ///
+    /// A proven output that differs from the claim upholds the challenge; that
+    /// includes "no output", which is all zeroes and never a valid claim.
+    /// Reusing a proof on another submission with the same program and input
+    /// is harmless, because it proves the same output.
+    pub fn resolve_challenge_with_proof(
+        e: Env,
+        submission_id: u64,
+        seal: Bytes,
+        journal: Bytes,
+    ) -> Result<Verdict, Error> {
+        let sub = storage::get_submission(&e, submission_id).ok_or(Error::SubmissionNotFound)?;
+        let mut chal = storage::get_challenge(&e, submission_id).ok_or(Error::ChallengeNotFound)?;
+        if chal.resolution != Resolution::None {
+            return Err(Error::ChallengeAlreadyResolved);
+        }
+        if sub.finalized {
+            return Err(Error::ChallengeWindowClosed);
+        }
+        let image_id = storage::get_image_id(&e, submission_id).ok_or(Error::NotProofEligible)?;
+        let verifier =
+            storage::get_proof_verifier(&e, submission_id).ok_or(Error::VerifierNotRegistered)?;
+
+        let proven = journal::decode(&e, &journal)?;
+        if proven.input_hash != sub.input_hash {
+            return Err(Error::JournalInputMismatch);
+        }
+        let digest = journal::digest(&e, &journal);
+        verifier::verify_receipt(&e, &verifier, &seal, &image_id, &digest)?;
+
+        let resolution = if proven.output_hash == sub.claimed_output_hash {
+            Resolution::Rejected
+        } else {
+            Resolution::Upheld
+        };
+        chal.resolution = resolution;
+        chal.resolution_method = ResolutionMethod::ZkProof;
+        storage::set_challenge(&e, submission_id, &chal);
+
+        ChallengeResolved {
+            submission_id,
+            resolution,
+            method: ResolutionMethod::ZkProof,
         }
         .publish(&e);
 
