@@ -428,11 +428,19 @@ mod program_commitment {
     const ESCROW: i128 = 1000 * XLM;
     const BOND: i128 = 50 * XLM;
 
-    fn image(w: &World, byte: u8) -> BytesN<32> {
+    pub(super) fn image(w: &World, byte: u8) -> BytesN<32> {
         BytesN::from_array(&w.e, &[byte; 32])
     }
 
-    fn submit_with(
+    /// An image the admin has registered (#496), so `submit` accepts it.
+    pub(super) fn registered(w: &World, byte: u8) -> BytesN<32> {
+        let id = image(w, byte);
+        w.client
+            .register_task_program(&w.admin, &id, &soroban_sdk::symbol_short!("guest"));
+        id
+    }
+
+    pub(super) fn submit_with(
         w: &World,
         agent: &Address,
         task_type: TaskType,
@@ -454,14 +462,14 @@ mod program_commitment {
         }
     }
 
-    fn funded_agent(w: &World) -> Address {
+    pub(super) fn funded_agent(w: &World) -> Address {
         let agent = Address::generate(&w.e);
         fund(w, &agent, ESCROW);
         agent
     }
 
     /// The contract's events from the last call, as XDR.
-    fn last_events(w: &World) -> std::vec::Vec<soroban_sdk::xdr::ContractEvent> {
+    pub(super) fn last_events(w: &World) -> std::vec::Vec<soroban_sdk::xdr::ContractEvent> {
         w.e.events().all().events().to_vec()
     }
 
@@ -471,7 +479,7 @@ mod program_commitment {
         let w = setup(&e);
         let agent = funded_agent(&w);
 
-        let id = submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 0xab))).unwrap();
+        let id = submit_with(&w, &agent, TaskType::Deterministic, Some(registered(&w, 0xab))).unwrap();
 
         assert_eq!(w.client.get_image_id(&id), Some(image(&w, 0xab)));
     }
@@ -482,7 +490,7 @@ mod program_commitment {
         let w = setup(&e);
         let agent = funded_agent(&w);
 
-        let id = submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 0xab))).unwrap();
+        let id = submit_with(&w, &agent, TaskType::Deterministic, Some(registered(&w, 0xab))).unwrap();
 
         let events = last_events(&w);
         let created = SubmissionCreated {
@@ -569,7 +577,7 @@ mod program_commitment {
         let agent = funded_agent(&w);
         fund(&w, &agent, ESCROW);
 
-        let with = submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 0xab))).unwrap();
+        let with = submit_with(&w, &agent, TaskType::Deterministic, Some(registered(&w, 0xab))).unwrap();
         let without = submit_with(&w, &agent, TaskType::Deterministic, None).unwrap();
 
         let mut a = w.client.get_submission(&with).unwrap();
@@ -591,12 +599,159 @@ mod program_commitment {
         fund(&w, &agent, ESCROW);
 
         let first =
-            submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 0x01))).unwrap();
+            submit_with(&w, &agent, TaskType::Deterministic, Some(registered(&w, 0x01))).unwrap();
         let second =
-            submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 0x02))).unwrap();
+            submit_with(&w, &agent, TaskType::Deterministic, Some(registered(&w, 0x02))).unwrap();
 
         assert_eq!(w.client.get_image_id(&first), Some(image(&w, 0x01)));
         assert_eq!(w.client.get_image_id(&second), Some(image(&w, 0x02)));
         assert_eq!(w.client.get_image_id(&99), None);
+    }
+}
+
+// ── Reviewed task programs (#496) ───────────────────────────────────────────
+
+mod task_programs {
+    use super::program_commitment::{funded_agent, image, last_events, registered, submit_with};
+    use super::*;
+    use crate::events::{TaskProgramRegistered, TaskProgramRetired};
+    use soroban_sdk::{events::Event as _, symbol_short};
+
+    const ESCROW: i128 = 1000 * XLM;
+
+    #[test]
+    fn only_the_admin_can_register_or_retire_a_program() {
+        let e = Env::default();
+        let w = setup(&e);
+        let stranger = Address::generate(&e);
+
+        assert_eq!(
+            w.client
+                .try_register_task_program(&stranger, &image(&w, 1), &symbol_short!("guest")),
+            Err(Ok(Error::NotAdmin))
+        );
+        assert!(!w.client.is_task_program(&image(&w, 1)));
+
+        let id = registered(&w, 1);
+        assert_eq!(
+            w.client.try_retire_task_program(&stranger, &id),
+            Err(Ok(Error::NotAdmin))
+        );
+        assert!(w.client.is_task_program(&id));
+    }
+
+    #[test]
+    fn registering_publishes_task_program_registered_and_a_duplicate_is_refused() {
+        let e = Env::default();
+        let w = setup(&e);
+        let id = image(&w, 1);
+
+        w.client
+            .register_task_program(&w.admin, &id, &symbol_short!("valuation"));
+
+        // Read before any other call: events are those of the last invocation.
+        let event = TaskProgramRegistered {
+            image_id: id.clone(),
+            name: symbol_short!("valuation"),
+        }
+        .to_xdr(&e, &w.client.address);
+        assert_eq!(last_events(&w), std::vec![event]);
+        assert!(w.client.is_task_program(&id));
+
+        assert_eq!(
+            w.client
+                .try_register_task_program(&w.admin, &id, &symbol_short!("again")),
+            Err(Ok(Error::ImageAlreadyRegistered))
+        );
+    }
+
+    #[test]
+    fn retiring_publishes_task_program_retired_and_is_permanent() {
+        let e = Env::default();
+        let w = setup(&e);
+        let id = registered(&w, 1);
+
+        w.client.retire_task_program(&w.admin, &id);
+
+        let event = TaskProgramRetired {
+            image_id: id.clone(),
+        }
+        .to_xdr(&e, &w.client.address);
+        assert_eq!(last_events(&w), std::vec![event]);
+        assert!(!w.client.is_task_program(&id));
+
+        // Retired twice, or never registered: nothing active to retire.
+        assert_eq!(
+            w.client.try_retire_task_program(&w.admin, &id),
+            Err(Ok(Error::ImageNotRegistered))
+        );
+        assert_eq!(
+            w.client.try_retire_task_program(&w.admin, &image(&w, 9)),
+            Err(Ok(Error::ImageNotRegistered))
+        );
+        // And it cannot be registered back.
+        assert_eq!(
+            w.client
+                .try_register_task_program(&w.admin, &id, &symbol_short!("guest")),
+            Err(Ok(Error::ImageAlreadyRegistered))
+        );
+    }
+
+    #[test]
+    fn submit_refuses_an_unregistered_program_and_moves_nothing() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        assert_eq!(
+            submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 7))),
+            Err(Error::ImageNotRegistered)
+        );
+        assert_eq!(w.token.balance(&agent), ESCROW);
+        assert_eq!(w.token.balance(&w.client.address), 0);
+        assert!(w.client.get_submission(&1).is_none());
+    }
+
+    #[test]
+    fn submit_refuses_a_retired_program_and_moves_nothing() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        let id = registered(&w, 1);
+        w.client.retire_task_program(&w.admin, &id);
+
+        assert_eq!(
+            submit_with(&w, &agent, TaskType::Deterministic, Some(id)),
+            Err(Error::ImageNotRegistered)
+        );
+        assert_eq!(w.token.balance(&agent), ESCROW);
+        assert!(w.client.get_submission(&1).is_none());
+
+        // Submissions without a program are unaffected by the list.
+        assert!(submit_with(&w, &agent, TaskType::Deterministic, None).is_ok());
+    }
+
+    #[test]
+    fn retiring_a_program_leaves_existing_submissions_committed_to_it() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        let id = registered(&w, 1);
+        let submission =
+            submit_with(&w, &agent, TaskType::Deterministic, Some(id.clone())).unwrap();
+
+        w.client.retire_task_program(&w.admin, &id);
+
+        assert_eq!(w.client.get_image_id(&submission), Some(id));
+        assert!(w.client.get_submission(&submission).is_some());
+    }
+
+    #[test]
+    #[ignore = "needs the proof-settlement path, which lands later in the v2 chain"]
+    fn a_dispute_on_a_retired_program_still_settles_by_proof() {
+        // TODO(#496): once v2 can settle a challenge by proof, submit with a
+        // registered program, challenge, retire the program, then settle by
+        // proof and assert the verdict. The proof path must read the
+        // submission's committed image_id (get_image_id), never the live list.
     }
 }

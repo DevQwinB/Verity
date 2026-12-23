@@ -34,6 +34,9 @@ pub enum DataKey {
     /// every integrator that decodes it, stays as it is. Written once by
     /// `submit` and never again.
     ImageId(u64),
+    /// A reviewed task program new submissions may commit to (#496): `true`
+    /// while active, `false` once retired. Absent means never registered.
+    TaskProgram(BytesN<32>),
 }
 
 // Persistent entries are extended generously on every touch so a submission
@@ -127,6 +130,19 @@ pub fn get_image_id(e: &Env, id: u64) -> Option<BytesN<32>> {
 pub fn set_image_id(e: &Env, id: u64, image_id: &BytesN<32>) {
     let key = DataKey::ImageId(id);
     e.storage().persistent().set(&key, image_id);
+    extend(e, &key);
+}
+
+/// `Some(true)` active, `Some(false)` retired, `None` never registered.
+pub fn get_task_program(e: &Env, image_id: &BytesN<32>) -> Option<bool> {
+    e.storage()
+        .persistent()
+        .get(&DataKey::TaskProgram(image_id.clone()))
+}
+
+pub fn set_task_program(e: &Env, image_id: &BytesN<32>, active: bool) {
+    let key = DataKey::TaskProgram(image_id.clone());
+    e.storage().persistent().set(&key, &active);
     extend(e, &key);
 }
 

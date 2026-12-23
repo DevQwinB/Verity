@@ -20,9 +20,10 @@ use events::{
     AdminChanged, AdminProposed, AttestationLockReleased, BondSettled, ChallengeExpired,
     ChallengeOpened, ChallengeResolved, ConfigUpdated, Finalized, ProgramCommitted,
     ReexecutorApprovalChanged, ReexecutorRegistered, ReexecutorStakeWithdrawn, ReplayAttested,
-    Slashed, SubmissionCreated, TreasuryChanged, VoterRewarded,
+    Slashed, SubmissionCreated, TaskProgramRegistered, TaskProgramRetired, TreasuryChanged,
+    VoterRewarded,
 };
-use soroban_sdk::{contract, contractimpl, panic_with_error, Address, BytesN, Env};
+use soroban_sdk::{contract, contractimpl, panic_with_error, Address, BytesN, Env, Symbol};
 use verity_common::{
     ChallengeRecord, ConfigRecord, Error, ReexecutorInfo, Resolution, ResolutionMethod,
     SubmissionRecord, TaskType, Verdict,
@@ -434,6 +435,54 @@ impl EscrowGateV2 {
         Ok(())
     }
 
+    /// Adds a reviewed task program that new submissions may commit to
+    /// (#496). Without this list an agent could commit a program that ignores
+    /// its input and always returns the claimed output, and a proof of that
+    /// program would "prove" a lie.
+    ///
+    /// Like the re-executor allowlist, this power is additive and never
+    /// decides a verdict: it only gates which programs *new* submissions may
+    /// commit to. An id that is registered, or was retired, is refused with
+    /// `ImageAlreadyRegistered`, so a retired program cannot quietly come
+    /// back; a rebuilt program has a new image ID anyway.
+    pub fn register_task_program(
+        e: Env,
+        admin: Address,
+        image_id: BytesN<32>,
+        name: Symbol,
+    ) -> Result<(), Error> {
+        require_admin(&e, &admin)?;
+        if storage::get_task_program(&e, &image_id).is_some() {
+            return Err(Error::ImageAlreadyRegistered);
+        }
+        storage::set_task_program(&e, &image_id, true);
+        storage::bump_instance(&e);
+
+        TaskProgramRegistered { image_id, name }.publish(&e);
+        Ok(())
+    }
+
+    /// Stops new submissions from committing to `image_id`. A submission that
+    /// already committed to it keeps its `image_id` and can still be settled
+    /// by proof: that path reads the submission's committed id, never this
+    /// list, so retiring changes no in-flight dispute.
+    pub fn retire_task_program(e: Env, admin: Address, image_id: BytesN<32>) -> Result<(), Error> {
+        require_admin(&e, &admin)?;
+        if storage::get_task_program(&e, &image_id) != Some(true) {
+            return Err(Error::ImageNotRegistered);
+        }
+        storage::set_task_program(&e, &image_id, false);
+        storage::bump_instance(&e);
+
+        TaskProgramRetired { image_id }.publish(&e);
+        Ok(())
+    }
+
+    /// Whether new submissions may commit to `image_id`: registered and not retired.
+    pub fn is_task_program(e: Env, image_id: BytesN<32>) -> bool {
+        storage::get_task_program(&e, &image_id) == Some(true)
+    }
+
     /// First half of handing the admin role to another address. Nothing
     /// changes hands until that address calls `accept_admin`, so a mistyped
     /// address cannot take the role: it can only fail to accept. A later
@@ -533,6 +582,13 @@ impl EscrowGateV2 {
         // can reproduce, so it stays optimistic. Checked before any token moves.
         if image_id.is_some() && matches!(task_type, TaskType::Retrieval) {
             return Err(Error::ImageNotAllowedForTask);
+        }
+        // Only a reviewed program may be committed to (#496). Also before any
+        // token moves.
+        if let Some(image_id) = &image_id {
+            if storage::get_task_program(&e, image_id) != Some(true) {
+                return Err(Error::ImageNotRegistered);
+            }
         }
         let cfg = storage::get_config(&e).ok_or(Error::NotInitialized)?;
         let bond_asset = storage::get_bond_asset(&e).ok_or(Error::NotInitialized)?;
