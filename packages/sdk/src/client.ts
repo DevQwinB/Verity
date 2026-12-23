@@ -2,6 +2,7 @@ import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
 import { canonicalHash, canonicalJson } from "./canonical.js";
 import { assertSafeChallenge, assertSubmitTransaction } from "./guards.js";
 import type { Attestation } from "./attestation.js";
+import type { ResolutionMethod } from "./types.js";
 
 export type SignerFn = (xdr: string, networkPassphrase: string) => Promise<string>;
 
@@ -78,7 +79,7 @@ export interface Submission {
   chain_submission_id: string | null;
   chain_tx_hash: string | null;
   finalize_tx_hash: string | null;
-  resolution_method: string | null;
+  resolution_method: ResolutionMethod | null;
   [key: string]: unknown;
 }
 

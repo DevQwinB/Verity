@@ -515,6 +515,11 @@ that a submission transaction is the `submit()` call you asked for. Pass
 the API does not choose them, and give `verifyAttestation` a signer you got the
 same way.
 
+A submission's `resolution_method` and an attestation claim's are typed as
+`ResolutionMethod` (`"reexecution_consensus" | "window_elapsed" | "zk_proof"`),
+so a `switch` over it can be exhaustive. `window_elapsed` means the challenge
+window closed without a bonded consensus: the work was not replayed to quorum.
+
 With `pnpm dev` running, this submits deterministic work with a funded testnet
 account, waits for the verdict and verifies the attestation. It sends a real
 testnet transaction and locks a real bond:

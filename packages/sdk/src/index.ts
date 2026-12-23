@@ -1,4 +1,5 @@
 export { canonicalJson, canonicalHash } from "./canonical.js";
+export type { ResolutionMethod } from "./types.js";
 export {
   verifyAttestation,
   type Attestation,
