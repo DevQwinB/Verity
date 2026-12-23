@@ -10,6 +10,9 @@ use soroban_sdk::{
 };
 use verity_common::{ConfigRecord, Error, Resolution, ResolutionMethod, TaskType, Verdict};
 
+/// A stand-in RISC Zero verifier with the real interface (#490).
+pub(crate) mod mock_verifier;
+
 const STROOP: i128 = 1;
 const XLM: i128 = 10_000_000 * STROOP;
 
@@ -387,6 +390,7 @@ fn example_marketplace_releases_a_verified_escrow_against_v2() {
         &w.token.address,
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &(e.ledger().timestamp() + 86_400),
     );
     let submission_id = w.client.submit(

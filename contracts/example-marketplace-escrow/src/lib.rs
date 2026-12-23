@@ -17,6 +17,13 @@ use events::{EscrowCreated, EscrowRefunded, EscrowReleased};
 use soroban_sdk::{contract, contractimpl, contracttype, Address, BytesN, Env};
 use verity_common::{Error, SubmissionRecord, Verdict};
 
+// Read back with `stellar contract info meta --wasm <file>`. SEP-46 defines
+// no registry of meta keys and SEP-47 only `sep`, so these are Verity's own.
+// The name and version come from this crate's Cargo.toml.
+soroban_sdk::contractmeta!(key = "Description", val = "Verity example marketplace escrow: holds a bounty and pays it only on EscrowGate's verdict");
+soroban_sdk::contractmeta!(key = "verity_contract", val = env!("CARGO_PKG_NAME"));
+soroban_sdk::contractmeta!(key = "verity_version", val = env!("CARGO_PKG_VERSION"));
+
 /// The longest challenge window `EscrowGate` accepts (`MAX_WINDOW_S` in
 /// contracts/escrow-gate/src/lib.rs): 7 days. Duplicated rather than shared,
 /// because depending on the `escrow-gate` crate at runtime would link its
@@ -56,6 +63,10 @@ pub struct EscrowRecord {
     /// the units of the gate's bond asset. The gate sizes the agent's bond, a
     /// challenger's bond and the challenge window from it.
     pub escrow_value: i128,
+    /// The input the work must be done on, as the `input_hash` an EscrowGate
+    /// submission records, when the poster pinned one. `None` accepts any
+    /// input, for a poster who does not know it in advance.
+    pub input_hash: Option<BytesN<32>>,
     /// A ledger timestamp after which the poster may reclaim the funds with
     /// `refund_expired()` if the payee never delivered.
     pub deadline: u64,
@@ -113,9 +124,14 @@ impl ExampleMarketplaceEscrow {
     /// needs no price oracle: a poster who escrows 250 USDC and wants the
     /// work bonded as 2,500 XLM of value passes both numbers.
     ///
+    /// `input_hash`, when set, pins the input the work must be done on:
+    /// `release()` then refuses a submission whose `input_hash` differs, even
+    /// one that verified. `None` accepts any input.
+    ///
     /// `deadline` is a ledger timestamp after which the payee has no promise
     /// of payment: the poster may reclaim the escrow with `refund_expired()`
     /// once the grace period after it has passed. It must be in the future.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_escrow(
         e: Env,
         poster: Address,
@@ -123,6 +139,7 @@ impl ExampleMarketplaceEscrow {
         token: Address,
         amount: i128,
         escrow_value: i128,
+        input_hash: Option<BytesN<32>>,
         deadline: u64,
     ) -> Result<u64, Error> {
         poster.require_auth();
@@ -159,6 +176,7 @@ impl ExampleMarketplaceEscrow {
                 token: token.clone(),
                 amount,
                 escrow_value,
+                input_hash: input_hash.clone(),
                 deadline,
                 released: false,
             },
@@ -172,6 +190,7 @@ impl ExampleMarketplaceEscrow {
             token,
             amount,
             escrow_value,
+            input_hash,
         }
         .publish(&e);
         Ok(id)
@@ -217,6 +236,14 @@ impl ExampleMarketplaceEscrow {
         // escrow's token, and the gate counts in its own bond asset.
         if submission.escrow_value != rec.escrow_value {
             return Err(Error::InvalidEscrowValue);
+        }
+        // A pinned input must be the one the work was done on. Checked before
+        // `finalize`, like the binding above, so a submission on another input
+        // is not finalized as a side effect of a refused release.
+        if let Some(pinned) = &rec.input_hash {
+            if *pinned != submission.input_hash {
+                return Err(Error::EscrowInputMismatch);
+            }
         }
 
         let verdict: Verdict = e.invoke_contract(
