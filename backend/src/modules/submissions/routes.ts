@@ -344,8 +344,16 @@ export async function submissionsRoutes(app: FastifyInstance) {
       .select("id")
       .where("submission_id", "=", params.id)
       .executeTakeFirst();
+    const payouts = await db
+      .selectFrom("submission_payout")
+      .select(["kind", "recipient", "amount", "tx_hash", "ledger_closed_at"])
+      .where("submission_id", "=", params.id)
+      .orderBy("ledger_closed_at")
+      .orderBy("kind")
+      .execute();
     return {
       submission,
+      payouts,
       replays,
       spot_checks: spotChecks,
       challenge: challenge ?? null,

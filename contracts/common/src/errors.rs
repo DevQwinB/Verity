@@ -123,6 +123,10 @@ pub enum Error {
     /// return it for a proof the verifier rejects.
     ProofRejected = 52,
 
+    /// The escrow pins an input (`input_hash` on `EscrowRecord`), and the
+    /// submission was made on a different one.
+    EscrowInputMismatch = 61,
+
     // Proof-settled disputes (EscrowGate v2). VerifierNotRegistered (50) and
     // ProofRejected (52) above are reused as they are.
     /// `submit` names an `image_id` the admin has not registered.
