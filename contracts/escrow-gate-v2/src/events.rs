@@ -1,4 +1,4 @@
-use soroban_sdk::{contractevent, Address, BytesN};
+use soroban_sdk::{contractevent, Address, BytesN, Symbol};
 use verity_common::{ConfigRecord, Resolution, ResolutionMethod, Verdict};
 
 #[contractevent]
@@ -15,6 +15,24 @@ pub struct SubmissionCreated {
 /// The task program a submission committed to (#495). Published right after
 /// `SubmissionCreated`, and only when `submit` was given an `image_id`, so an
 /// indexer that decodes `SubmissionCreated` sees no change.
+/// The admin added a reviewed task program new submissions may commit to (#496).
+#[contractevent]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskProgramRegistered {
+    #[topic]
+    pub image_id: BytesN<32>,
+    pub name: Symbol,
+}
+
+/// The admin stopped new submissions from committing to a program (#496).
+/// Submissions that already committed to it are unaffected.
+#[contractevent]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskProgramRetired {
+    #[topic]
+    pub image_id: BytesN<32>,
+}
+
 #[contractevent]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProgramCommitted {
