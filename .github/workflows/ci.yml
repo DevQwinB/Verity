@@ -48,21 +48,21 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm --filter @verity/sdk test
       - run: pnpm --filter @verity/reexecutor-agent test
-      - name: Set up test environment
-        run: |
-          echo "SOROBAN_RPC_URL=https://soroban-testnet.stellar.org" >> $GITHUB_ENV
-          echo "NETWORK_PASSPHRASE=Test SDF Network ; September 2015" >> $GITHUB_ENV
-          echo "ESCROW_GATE_CONTRACT_ID=$(echo 'CBEPDNVYXQGWB5YUBXKJWYJA7OXTZW5LFLNO5JRRGE6Z6C5OSUZPCCEL')" >> $GITHUB_ENV
-          echo "ZK_VERIFIER_REGISTRY_CONTRACT_ID=$(echo 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM')" >> $GITHUB_ENV
-          echo "BOND_ASSET_CONTRACT_ID=$(echo 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC')" >> $GITHUB_ENV
-          echo "NATIVE_SAC_CONTRACT_ID=CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" >> $GITHUB_ENV
-          echo "DATABASE_URL=postgres://unused:unused@127.0.0.1:1/unused" >> $GITHUB_ENV
-          echo "KEEPER_SECRET_KEY=SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM" >> $GITHUB_ENV
-          echo "ATTESTATION_SIGNING_SECRET=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" >> $GITHUB_ENV
-          echo "JWT_SECRET=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" >> $GITHUB_ENV
-          echo "WEB_AUTH_DOMAIN=localhost:3001" >> $GITHUB_ENV
-          echo "HOME_DOMAIN=localhost" >> $GITHUB_ENV
-      - run: pnpm --filter @verity/backend test
+      - name: Run backend tests with environment
+        env:
+          SOROBAN_RPC_URL: https://soroban-testnet.stellar.org
+          NETWORK_PASSPHRASE: "Test SDF Network ; September 2015"
+          ESCROW_GATE_CONTRACT_ID: CBEPDNVYXQGWB5YUBXKJWYJA7OXTZW5LFLNO5JRRGE6Z6C5OSUZPCCEL
+          ZK_VERIFIER_REGISTRY_CONTRACT_ID: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM
+          BOND_ASSET_CONTRACT_ID: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+          NATIVE_SAC_CONTRACT_ID: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+          DATABASE_URL: postgres://unused:unused@127.0.0.1:1/unused
+          KEEPER_SECRET_KEY: SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM
+          ATTESTATION_SIGNING_SECRET: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          JWT_SECRET: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          WEB_AUTH_DOMAIN: localhost:3001
+          HOME_DOMAIN: localhost
+        run: pnpm --filter @verity/backend test
       - run: VERITY_DB_TESTS=1 pnpm --filter @verity/backend test
       - run: pnpm --filter @verity/frontend test
       - run: pnpm lint
