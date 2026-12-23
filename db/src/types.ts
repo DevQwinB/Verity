@@ -60,6 +60,10 @@ export interface SubmissionTable {
   relay_started_at: Timestamp | null;
   /** Hash of the submit transaction's ledger; part of the assignment seed. */
   assignment_entropy: string | null;
+  /** EscrowGate that `chain_submission_id` belongs to: ids restart at 0 for every gate. */
+  gate_contract_id: string | null;
+  /** RISC Zero image ID (64 hex characters) of the program committed at submit(). */
+  image_id: string | null;
   created_at: GeneratedTimestamp;
   updated_at: GeneratedTimestamp;
 }
@@ -134,6 +138,9 @@ export interface ChallengeTable {
   chain_tx_hash: string | null;
 }
 
+export type ZkProofStatus = "received" | "submitted" | "verified" | "rejected";
+
+/** The proof that settled a submission's dispute; at most one per submission. */
 export interface ZkProofTable {
   id: Generated<string>;
   submission_id: string;
@@ -144,7 +151,19 @@ export interface ZkProofTable {
   tx_hash: string | null;
   cost: string | null;
   proving_time_ms: number | null;
+  image_id: string | null;
+  /** Artifact ref of the raw journal bytes. */
+  journal_ref: string | null;
+  journal_sha256: string | null;
+  /** Artifact ref of the raw seal bytes. */
+  seal_ref: string | null;
+  proven_input_hash: string | null;
+  proven_output_hash: string | null;
+  status: ZkProofStatus | null;
+  verify_cpu_instructions: ColumnType<string | null, string | number | bigint | null | undefined, string | number | bigint | null>;
+  fee_stroops: string | null;
   created_at: GeneratedTimestamp;
+  updated_at: GeneratedTimestamp;
 }
 
 export interface AttestationExportTable {
