@@ -263,6 +263,14 @@ export interface Client {
   accept_admin: ({new_admin}: {new_admin: string}, options?: MethodOptions) => Promise<AssembledTransaction<Result<void>>>
 
   /**
+   * Construct and simulate a get_verifier transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
+   * The verifier contract registered for `proof_system`, or `None` for a
+   * name never registered or since deregistered. Read-only, and needs no
+   * auth: it is the address `verify_proof` would call.
+   */
+  get_verifier: ({proof_system}: {proof_system: string}, options?: MethodOptions) => Promise<AssembledTransaction<Option<string>>>
+
+  /**
    * Construct and simulate a verify_proof transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    * There is no code path here that returns `true` for an unregistered
    * proof system, for any input, including empty/garbage/malformed proof
@@ -336,6 +344,7 @@ export class Client extends ContractClient {
     super(
       new ContractSpec([ "AAAAAAAAAAAAAAAJZ2V0X2FkbWluAAAAAAAAAAAAAAEAAAPoAAAAEw==",
         "AAAAAAAAAGZTZWNvbmQgaGFsZjogdGhlIHByb3Bvc2VkIGFkZHJlc3MgdGFrZXMgdGhlIHJvbGUuIE9ubHkgdGhhdCBhZGRyZXNzCmNhbiBjYWxsIHRoaXMsIGFuZCBpdCBoYXMgdG8gc2lnbi4AAAAAAAxhY2NlcHRfYWRtaW4AAAABAAAAAAAAAAluZXdfYWRtaW4AAAAAAAATAAAAAQAAA+kAAAACAAAAAw==",
+        "AAAAAAAAALxUaGUgdmVyaWZpZXIgY29udHJhY3QgcmVnaXN0ZXJlZCBmb3IgYHByb29mX3N5c3RlbWAsIG9yIGBOb25lYCBmb3IgYQpuYW1lIG5ldmVyIHJlZ2lzdGVyZWQgb3Igc2luY2UgZGVyZWdpc3RlcmVkLiBSZWFkLW9ubHksIGFuZCBuZWVkcyBubwphdXRoOiBpdCBpcyB0aGUgYWRkcmVzcyBgdmVyaWZ5X3Byb29mYCB3b3VsZCBjYWxsLgAAAAxnZXRfdmVyaWZpZXIAAAABAAAAAAAAAAxwcm9vZl9zeXN0ZW0AAAARAAAAAQAAA+gAAAAT",
         "AAAAAAAAAa1UaGVyZSBpcyBubyBjb2RlIHBhdGggaGVyZSB0aGF0IHJldHVybnMgYHRydWVgIGZvciBhbiB1bnJlZ2lzdGVyZWQKcHJvb2Ygc3lzdGVtLCBmb3IgYW55IGlucHV0LCBpbmNsdWRpbmcgZW1wdHkvZ2FyYmFnZS9tYWxmb3JtZWQgcHJvb2YKYnl0ZXMsIG9yIGJ5dGVzIHZhbGlkIGZvciBhIGRpZmZlcmVudCByZWdpc3RlcmVkIHN5c3RlbSDigJQgdGhpcyBpcyB0aGUKY29uY3JldGUgbWVjaGFuaXNtIGJlaGluZCBpbnZhcmlhbnQgNC4gSWYgcmVnaXN0ZXJlZCAoUGhhc2UgMiBvbmx5KSwKdGhpcyBwZXJmb3JtcyBhIHJlYWwgY3Jvc3MtY29udHJhY3QgY2FsbCBpbnRvIHRoZSByZWdpc3RlcmVkIHZlcmlmaWVyCmFuZCByZXR1cm5zIGl0cyBib29sZWFuIHVubW9kaWZpZWQ7IHRoZSByZWdpc3RyeSBuZXZlciBmYWJyaWNhdGVzIGEKcmVzdWx0IGl0c2VsZi4AAAAAAAAMdmVyaWZ5X3Byb29mAAAAAwAAAAAAAAAMcHJvb2Zfc3lzdGVtAAAAEQAAAAAAAAANc3VibWlzc2lvbl9pZAAAAAAAAAYAAAAAAAAABXByb29mAAAAAAAADgAAAAEAAAPpAAAAAQAAAAM=",
         "AAAAAAAAAGBSdW5zIG9uY2UsIGF0b21pY2FsbHkgd2l0aCBkZXBsb3ltZW50LCBzbyBub2JvZHkgYnV0IHRoZSBkZXBsb3llciBjYW4KZXZlciBjbGFpbSB0aGUgYWRtaW4gcm9sZS4AAAANX19jb25zdHJ1Y3RvcgAAAAAAAAEAAAAAAAAABWFkbWluAAAAAAAAEwAAAAA=",
         "AAAAAAAAAAAAAAANaXNfcmVnaXN0ZXJlZAAAAAAAAAEAAAAAAAAADHByb29mX3N5c3RlbQAAABEAAAABAAAAAQ==",
@@ -364,6 +373,7 @@ export class Client extends ContractClient {
   public readonly fromJSON = {
     get_admin: this.txFromJSON<Option<string>>,
         accept_admin: this.txFromJSON<Result<void>>,
+        get_verifier: this.txFromJSON<Option<string>>,
         verify_proof: this.txFromJSON<Result<boolean>>,
         is_registered: this.txFromJSON<boolean>,
         propose_admin: this.txFromJSON<Result<void>>,

@@ -97,6 +97,51 @@ fn deregister_removes_from_list_and_blocks_future_accept() {
     assert!(matches!(res, Err(Ok(Error::VerifierNotRegistered))));
 }
 
+// ---- get_verifier ----
+
+#[test]
+fn get_verifier_is_none_on_a_fresh_registry() {
+    let e = Env::default();
+    let (client, _admin) = setup(&e);
+    assert_eq!(client.get_verifier(&Symbol::new(&e, "groth16")), None);
+}
+
+#[test]
+fn get_verifier_returns_the_registered_address() {
+    let e = Env::default();
+    let (client, admin) = setup(&e);
+    let groth16 = Address::generate(&e);
+    let other = Address::generate(&e);
+    client.register_verifier(&admin, &Symbol::new(&e, "groth16"), &groth16);
+    client.register_verifier(&admin, &Symbol::new(&e, "other"), &other);
+
+    assert_eq!(client.get_verifier(&Symbol::new(&e, "groth16")), Some(groth16));
+    assert_eq!(client.get_verifier(&Symbol::new(&e, "other")), Some(other));
+    assert_eq!(client.get_verifier(&Symbol::new(&e, "unknown")), None);
+}
+
+#[test]
+fn get_verifier_is_none_after_deregister() {
+    let e = Env::default();
+    let (client, admin) = setup(&e);
+    let sym = Symbol::new(&e, "groth16");
+    client.register_verifier(&admin, &sym, &Address::generate(&e));
+    client.deregister_verifier(&admin, &sym);
+    assert_eq!(client.get_verifier(&sym), None);
+}
+
+#[test]
+fn get_verifier_needs_no_auth() {
+    let e = Env::default();
+    let (client, admin) = setup(&e);
+    let sym = Symbol::new(&e, "groth16");
+    let verifier = Address::generate(&e);
+    client.register_verifier(&admin, &sym, &verifier);
+
+    assert_eq!(client.get_verifier(&sym), Some(verifier));
+    assert!(e.auths().is_empty());
+}
+
 // ---- a real verifier behind the registry ----
 
 /// Stand-in verifier, test-only. The first proof byte picks the behaviour:
