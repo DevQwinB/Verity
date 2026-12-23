@@ -85,6 +85,7 @@ fn create_escrow_and_submission(
         &setup.token.address,
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &far_deadline(&setup.e),
     );
     let submission_id = setup.gate.submit(
@@ -126,6 +127,7 @@ fn release_pays_agent_only_after_gate_verifies() {
         &sac.address(),
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &far_deadline(&e),
     );
 
@@ -185,6 +187,7 @@ fn release_refunds_poster_when_gate_slashes() {
         &sac.address(),
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &far_deadline(&e),
     );
     let submission_id = gate.submit(
@@ -333,6 +336,7 @@ fn release_rejects_submission_from_other_agent() {
         &sac.address(),
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &far_deadline(&e),
     );
 
@@ -383,6 +387,7 @@ fn release_rejects_mismatched_escrow_value() {
         &sac.address(),
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &far_deadline(&e),
     );
 
@@ -433,6 +438,7 @@ fn release_rejects_mismatched_escrow_ref() {
         &sac.address(),
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &far_deadline(&e),
     );
 
@@ -479,6 +485,7 @@ fn release_rejects_unknown_submission() {
         &sac.address(),
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &far_deadline(&e),
     );
 
@@ -537,6 +544,7 @@ fn create_escrow_rejects_a_deadline_in_the_past() {
             &setup.token.address,
             &(1000 * XLM),
             &(1000 * XLM),
+            &None,
             &invalid,
         );
         assert_eq!(res, Err(Ok(Error::DeadlineInThePast)));
@@ -559,6 +567,7 @@ fn refund_waits_for_the_deadline_and_the_grace_period() {
         &setup.token.address,
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &deadline,
     );
 
@@ -615,6 +624,7 @@ fn release_after_a_refund_is_a_no_op() {
         &setup.token.address,
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &(start + 1000),
     );
     let submission_id = setup.gate.submit(
@@ -651,7 +661,7 @@ fn create_escrow_rejects_a_zero_or_negative_amount_and_moves_nothing() {
         assert_eq!(
             setup
                 .mkt
-                .try_create_escrow(&poster, &payee, &setup.token.address, &amount, &amount, &far_deadline(&setup.e)),
+                .try_create_escrow(&poster, &payee, &setup.token.address, &amount, &amount, &None, &far_deadline(&setup.e)),
             Err(Ok(Error::InvalidAmount)),
             "{amount}"
         );
@@ -663,7 +673,7 @@ fn create_escrow_rejects_a_zero_or_negative_amount_and_moves_nothing() {
     assert_eq!(
         setup
             .mkt
-            .create_escrow(&poster, &payee, &setup.token.address, &1, &1, &far_deadline(&setup.e)),
+            .create_escrow(&poster, &payee, &setup.token.address, &1, &1, &None, &far_deadline(&setup.e)),
         0
     );
     assert_eq!(setup.token.balance(&setup.mkt_id), 1);
@@ -682,6 +692,7 @@ fn create_escrow_publishes_escrow_created() {
         &setup.token.address,
         &(600 * XLM),
         &(600 * XLM),
+        &None,
         &far_deadline(&setup.e),
     );
     let expected = EscrowCreated {
@@ -691,6 +702,7 @@ fn create_escrow_publishes_escrow_created() {
         token: setup.token.address.clone(),
         amount: 600 * XLM,
         escrow_value: 600 * XLM,
+        input_hash: None,
     }
     .to_xdr(&setup.e, &setup.mkt_id);
     assert!(setup.e.events().all().events().contains(&expected));
@@ -702,6 +714,7 @@ fn create_escrow_publishes_escrow_created() {
         &setup.token.address,
         &(400 * XLM),
         &(400 * XLM),
+        &None,
         &far_deadline(&setup.e),
     );
     assert_eq!((first, second), (0, 1));
@@ -712,6 +725,7 @@ fn create_escrow_publishes_escrow_created() {
         token: setup.token.address.clone(),
         amount: 400 * XLM,
         escrow_value: 400 * XLM,
+        input_hash: None,
     }
     .to_xdr(&setup.e, &setup.mkt_id);
     assert!(setup.e.events().all().events().contains(&expected));
@@ -728,7 +742,7 @@ fn release_publishes_escrow_released_to_the_payee_when_verified() {
     setup.token_admin.mint(&earlier, &XLM);
     setup
         .mkt
-        .create_escrow(&earlier, &agent, &setup.token.address, &XLM, &XLM, &far_deadline(&setup.e));
+        .create_escrow(&earlier, &agent, &setup.token.address, &XLM, &XLM, &None, &far_deadline(&setup.e));
     let (escrow_id, submission_id) = create_escrow_and_submission(&setup, &poster, &agent);
     assert_ne!(escrow_id, submission_id);
     let released = |to: &Address, verdict: Verdict| {
@@ -832,6 +846,7 @@ fn create_escrow_extends_the_record_and_the_instance() {
         &setup.token.address,
         &(600 * XLM),
         &(600 * XLM),
+        &None,
         &far_deadline(&setup.e),
     );
     // The thresholds EscrowGate uses: extended to 500,000 ledgers.
@@ -848,6 +863,7 @@ fn create_escrow_extends_the_record_and_the_instance() {
         &setup.token.address,
         &(400 * XLM),
         &(400 * XLM),
+        &None,
         &far_deadline(&setup.e),
     );
     assert_eq!(instance_ttl(&setup), 500_000);
@@ -926,7 +942,7 @@ mod any_token {
         let escrow_id =
             setup
                 .mkt
-                .create_escrow(poster, agent, &usdc.address, &(250 * USDC), &(1000 * XLM), &far_deadline(&setup.e));
+                .create_escrow(poster, agent, &usdc.address, &(250 * USDC), &(1000 * XLM), &None, &far_deadline(&setup.e));
         let submission_id = submit_for(setup, agent, escrow_id, 1000 * XLM);
         (escrow_id, submission_id)
     }
@@ -949,7 +965,7 @@ mod any_token {
         let escrow_id =
             setup
                 .mkt
-                .create_escrow(&poster, &agent, &usdc.address, &(250 * USDC), &(1000 * XLM), &far_deadline(&setup.e));
+                .create_escrow(&poster, &agent, &usdc.address, &(250 * USDC), &(1000 * XLM), &None, &far_deadline(&setup.e));
         // The event is read before any other call replaces it.
         let created = EscrowCreated {
             escrow_id,
@@ -958,6 +974,7 @@ mod any_token {
             token: usdc.address.clone(),
             amount: 250 * USDC,
             escrow_value: 1000 * XLM,
+            input_hash: None,
         }
         .to_xdr(&setup.e, &setup.mkt_id);
         assert!(setup.e.events().all().events().contains(&created));
@@ -974,6 +991,7 @@ mod any_token {
                 token: usdc.address.clone(),
                 amount: 250 * USDC,
                 escrow_value: 1000 * XLM,
+                input_hash: None,
                 deadline: far_deadline(&setup.e),
                 released: false,
             })
@@ -1097,7 +1115,7 @@ mod any_token {
         let escrow_id =
             setup
                 .mkt
-                .create_escrow(&poster, &agent, &usdc.address, &(250 * USDC), &(1000 * XLM), &far_deadline(&setup.e));
+                .create_escrow(&poster, &agent, &usdc.address, &(250 * USDC), &(1000 * XLM), &None, &far_deadline(&setup.e));
 
         // 5% of the 250-unit amount would be 12.5. The gate asks for 5% of the
         // 1000 the escrow declares, so 49 is refused and 50 is accepted.
@@ -1131,7 +1149,7 @@ mod any_token {
         let escrow_id =
             setup
                 .mkt
-                .create_escrow(&poster, &agent, &usdc.address, &(250 * USDC), &(1000 * XLM), &far_deadline(&setup.e));
+                .create_escrow(&poster, &agent, &usdc.address, &(250 * USDC), &(1000 * XLM), &None, &far_deadline(&setup.e));
         // The agent bonds for 250 of value, a quarter of what the poster asked.
         let submission_id = submit_for(&setup, &agent, escrow_id, 250 * USDC);
 
@@ -1163,13 +1181,14 @@ mod any_token {
         let in_usdc =
             setup
                 .mkt
-                .create_escrow(&poster, &agent, &usdc.address, &(250 * USDC), &(1000 * XLM), &far_deadline(&setup.e));
+                .create_escrow(&poster, &agent, &usdc.address, &(250 * USDC), &(1000 * XLM), &None, &far_deadline(&setup.e));
         let in_xlm = setup.mkt.create_escrow(
             &poster,
             &agent,
             &setup.token.address,
             &(400 * XLM),
             &(400 * XLM),
+            &None,
             &far_deadline(&setup.e),
         );
         assert_eq!(usdc.balance(&setup.mkt_id), 250 * USDC);
@@ -1207,6 +1226,7 @@ mod any_token {
                     &usdc.address,
                     &(250 * USDC),
                     &escrow_value,
+                    &None,
                     &far_deadline(&setup.e),
                 ),
                 Err(Ok(Error::InvalidEscrowValue))
@@ -1219,7 +1239,7 @@ mod any_token {
         assert_eq!(
             setup
                 .mkt
-                .create_escrow(&poster, &agent, &usdc.address, &(250 * USDC), &1, &far_deadline(&setup.e)),
+                .create_escrow(&poster, &agent, &usdc.address, &(250 * USDC), &1, &None, &far_deadline(&setup.e)),
             0
         );
     }
@@ -1291,7 +1311,7 @@ mod any_token {
         setup.token_admin.mint(&agent, &(1000 * XLM));
         let escrow_id = setup
             .mkt
-            .create_escrow(&poster, &agent, &token_id, &250, &(1000 * XLM), &far_deadline(&setup.e));
+            .create_escrow(&poster, &agent, &token_id, &250, &(1000 * XLM), &None, &far_deadline(&setup.e));
         let submission_id = submit_for(&setup, &agent, escrow_id, 1000 * XLM);
         assert_eq!(refusing.balance(&setup.mkt_id), 250);
 
@@ -1333,7 +1353,7 @@ mod any_token {
         setup.token_admin.mint(&agent, &(1000 * XLM));
         let escrow_id = setup
             .mkt
-            .create_escrow(&poster, &agent, &token_id, &250, &(1000 * XLM), &far_deadline(&setup.e));
+            .create_escrow(&poster, &agent, &token_id, &250, &(1000 * XLM), &None, &far_deadline(&setup.e));
         let submission_id = submit_for(&setup, &agent, escrow_id, 1000 * XLM);
 
         vote_mismatch(&setup, submission_id);
@@ -1347,4 +1367,125 @@ mod any_token {
         assert_eq!(refusing.balance(&poster), 250);
         assert_eq!(refusing.balance(&agent), 0);
     }
+}
+
+// ---- pinning the input an escrow pays for (#493) ----
+
+/// An escrow of 1000 XLM pinned to `pinned` (or not), and a submission for
+/// it on `input`. With no challenge, the gate verifies it once the window
+/// closes.
+fn pinned_escrow_and_submission(
+    setup: &TestSetup,
+    pinned: Option<[u8; 32]>,
+    input: [u8; 32],
+) -> (Address, Address, u64, u64) {
+    let e = &setup.e;
+    let poster = Address::generate(e);
+    let agent = Address::generate(e);
+    setup.token_admin.mint(&poster, &(1000 * XLM));
+    setup.token_admin.mint(&agent, &(1000 * XLM));
+    let escrow_id = setup.mkt.create_escrow(
+        &poster,
+        &agent,
+        &setup.token.address,
+        &(1000 * XLM),
+        &(1000 * XLM),
+        &pinned.map(|h| BytesN::from_array(e, &h)),
+        &far_deadline(e),
+    );
+    let submission_id = setup.gate.submit(
+        &agent,
+        &crate::escrow_ref_for(e, escrow_id),
+        &(1000 * XLM),
+        &TaskType::Deterministic,
+        &BytesN::from_array(e, &input),
+        &BytesN::from_array(e, &[3u8; 32]),
+        &(50 * XLM),
+    );
+    (poster, agent, escrow_id, submission_id)
+}
+
+#[test]
+fn a_pinned_escrow_releases_on_the_pinned_input() {
+    let setup = setup();
+    let (poster, agent, escrow_id, submission_id) = pinned_escrow_and_submission(&setup, Some([2u8; 32]), [2u8; 32]);
+    setup.e.ledger().set_timestamp(setup.e.ledger().timestamp() + 3601);
+
+    setup.mkt.release(&escrow_id, &submission_id);
+    assert!(setup.mkt.get_escrow(&escrow_id).unwrap().released);
+    // The agent's bond came back and the escrow was paid on top.
+    assert_eq!(setup.token.balance(&agent), 2000 * XLM);
+    assert_eq!(setup.token.balance(&poster), 0);
+    assert_eq!(setup.token.balance(&setup.mkt_id), 0);
+}
+
+#[test]
+fn a_pinned_escrow_refuses_a_verified_submission_on_another_input_and_moves_nothing() {
+    let setup = setup();
+    let (poster, agent, escrow_id, submission_id) = pinned_escrow_and_submission(&setup, Some([2u8; 32]), [7u8; 32]);
+    setup.e.ledger().set_timestamp(setup.e.ledger().timestamp() + 3601);
+
+    // Refused before finalize: the attempt does not finalize the submission.
+    assert_eq!(
+        setup.mkt.try_release(&escrow_id, &submission_id),
+        Err(Ok(Error::EscrowInputMismatch))
+    );
+    assert!(!setup.gate.get_submission(&submission_id).unwrap().finalized);
+    assert_eq!(setup.token.balance(&setup.mkt_id), 1000 * XLM);
+
+    // Once the gate has verified it, it still cannot release this escrow.
+    assert_eq!(setup.gate.finalize(&submission_id), Verdict::Verified);
+    let agent_before = setup.token.balance(&agent);
+    assert_eq!(
+        setup.mkt.try_release(&escrow_id, &submission_id),
+        Err(Ok(Error::EscrowInputMismatch))
+    );
+    assert!(!setup.mkt.get_escrow(&escrow_id).unwrap().released);
+    assert_eq!(setup.token.balance(&agent), agent_before);
+    assert_eq!(setup.token.balance(&poster), 0);
+    assert_eq!(setup.token.balance(&setup.mkt_id), 1000 * XLM);
+}
+
+#[test]
+fn an_unpinned_escrow_releases_on_any_input() {
+    let setup = setup();
+    let (_poster, agent, escrow_id, submission_id) = pinned_escrow_and_submission(&setup, None, [7u8; 32]);
+    setup.e.ledger().set_timestamp(setup.e.ledger().timestamp() + 3601);
+
+    setup.mkt.release(&escrow_id, &submission_id);
+    assert_eq!(setup.token.balance(&agent), 2000 * XLM);
+    assert_eq!(setup.token.balance(&setup.mkt_id), 0);
+}
+
+#[test]
+fn create_escrow_records_and_publishes_the_pinned_input() {
+    let setup = setup();
+    let e = &setup.e;
+    let (poster, agent, escrow_id, _) = pinned_escrow_and_submission(&setup, Some([2u8; 32]), [2u8; 32]);
+    let pinned = Some(BytesN::from_array(e, &[2u8; 32]));
+    assert_eq!(setup.mkt.get_escrow(&escrow_id).unwrap().input_hash, pinned);
+
+    // The submit() above published more events; make a second escrow so the
+    // EscrowCreated event is in the latest invocation's events.
+    setup.token_admin.mint(&poster, &(10 * XLM));
+    let second = setup.mkt.create_escrow(
+        &poster,
+        &agent,
+        &setup.token.address,
+        &(10 * XLM),
+        &(10 * XLM),
+        &pinned,
+        &far_deadline(e),
+    );
+    let expected = EscrowCreated {
+        escrow_id: second,
+        poster,
+        payee: agent,
+        token: setup.token.address.clone(),
+        amount: 10 * XLM,
+        escrow_value: 10 * XLM,
+        input_hash: pinned,
+    }
+    .to_xdr(e, &setup.mkt_id);
+    assert!(e.events().all().events().contains(&expected));
 }
