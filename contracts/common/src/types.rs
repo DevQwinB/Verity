@@ -154,3 +154,21 @@ pub struct ReexecutorInfo {
     /// consulted while ConfigRecord::reexecutor_allowlist is on.
     pub approved: bool,
 }
+
+/// One re-executor's vote on one submission, as `EscrowGate::get_vote` reads
+/// it back from storage.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoteRecord {
+    /// How it voted: `true` if its replay matched the claimed output hash.
+    pub matched: bool,
+    /// The stake its vote was tallied with, fixed when it voted. A reward is
+    /// shared by this weight, and a later slash or top-up does not change it.
+    pub weight: i128,
+    /// Its attestation lock on this submission has been released.
+    pub released: bool,
+    /// It was slashed for a wrong vote on this submission.
+    pub slashed: bool,
+    /// The voter reward it has drawn for this submission so far.
+    pub reward_paid: i128,
+}

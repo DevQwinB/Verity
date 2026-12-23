@@ -19,8 +19,8 @@ const LINKS = [
   { href: "/challenges", label: "Challenges" },
   { href: "/reports", label: "Reports" },
   { href: "/taxonomy", label: "Taxonomy" },
-  { href: "/glossary", label: "Glossary" },
   { href: "/status", label: "Status" },
+  { href: "/glossary", label: "Glossary" },
 ];
 
 export function Nav() {
