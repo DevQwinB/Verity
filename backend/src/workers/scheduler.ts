@@ -8,6 +8,7 @@ import {
   claimVoterRewardOnChain,
   consensusOutcome,
   finalizeOnChain,
+  type KeeperTxResult,
   minChallengerBond,
   readChallenge,
   readSubmission,
@@ -17,7 +18,7 @@ import {
 } from "../chain/actions.js";
 import type { ChallengeResolution } from "@verity/db";
 import { challengeResolutionMethod, fromChainResolution, fromChainResolutionMethod, fromChainVerdict } from "../chain/mappers.js";
-import { recordTerminalVerdict } from "../modules/submissions/verdict.js";
+import { recordFinalizeFee, recordTerminalVerdict } from "../modules/submissions/verdict.js";
 import { exportAttestation } from "../modules/attestations/export.js";
 import { escalateToFullReplay, topUpAssignments } from "../modules/reexecutors/assignment.js";
 import { recordOpenedChallenge } from "../modules/submissions/challenge.js";
@@ -55,6 +56,12 @@ const recordVerdict = (submissionRowId: string, status: string, txHash?: string 
   recordTerminalVerdict(submissionRowId, status, txHash, undefined, {
     readSubmission: schedulerChain.readSubmission,
   });
+
+/** Records the verdict a keeper transaction returned, and what it cost. */
+async function recordKeeperVerdict(submissionRowId: string, sent: KeeperTxResult): Promise<void> {
+  await recordVerdict(submissionRowId, sent.status, sent.txHash);
+  await recordFinalizeFee(submissionRowId, sent);
+}
 
 export interface ReadyToSettleSubmission {
   status: string;
@@ -111,8 +118,7 @@ export async function sweepOnce(): Promise<number> {
       .where("id", "=", sub.id)
       .execute();
     try {
-      const { status, txHash } = await schedulerChain.finalizeOnChain(sub.chain_submission_id!);
-      await recordVerdict(sub.id, status, txHash);
+      await recordKeeperVerdict(sub.id, await schedulerChain.finalizeOnChain(sub.chain_submission_id!));
     } catch (err) {
       console.error(`[scheduler] finalize failed for submission ${sub.id}:`, err);
     }
@@ -169,8 +175,7 @@ export async function resolveChallengesOnce(): Promise<number> {
     try {
       const record = await schedulerChain.readSubmission(row.chain_submission_id!);
       if (!record || record.finalized || !consensusOutcome(record)) continue;
-      const { status, txHash } = await schedulerChain.resolveChallengeOnChain(row.chain_submission_id!);
-      await recordVerdict(row.id, status, txHash);
+      await recordKeeperVerdict(row.id, await schedulerChain.resolveChallengeOnChain(row.chain_submission_id!));
       resolved++;
     } catch (err) {
       console.error(`[scheduler] resolve_challenge failed for submission ${row.id}:`, err);
@@ -203,8 +208,7 @@ export async function expireChallengesOnce(): Promise<number> {
   for (const row of stale) {
     await db.updateTable("submission").set({ finalize_attempted_at: new Date() }).where("id", "=", row.id).execute();
     try {
-      const { status, txHash } = await schedulerChain.finalizeOnChain(row.chain_submission_id!);
-      await recordVerdict(row.id, status, txHash);
+      await recordKeeperVerdict(row.id, await schedulerChain.finalizeOnChain(row.chain_submission_id!));
     } catch (err) {
       console.error(`[scheduler] challenge expiry failed for submission ${row.id}:`, err);
     }
@@ -275,10 +279,13 @@ export async function settleOnce(): Promise<number> {
       const winning = winningVote(record);
       for (const vote of orderVotesForRelease(votes, winning)) {
         if (vote.lock_released_at) continue;
-        await schedulerChain.releaseAttestationLockOnChain(sub.chain_submission_id!, vote.stellar_account);
+        const { feeStroops } = await schedulerChain.releaseAttestationLockOnChain(
+          sub.chain_submission_id!,
+          vote.stellar_account
+        );
         await db
           .updateTable("replay")
-          .set({ lock_released_at: new Date() })
+          .set({ lock_released_at: new Date(), lock_release_fee_stroops: feeStroops?.toString() ?? null })
           .where("id", "=", vote.id)
           .execute();
       }

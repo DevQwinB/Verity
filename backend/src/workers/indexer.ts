@@ -15,7 +15,7 @@ import { escrowGateAsKeeper } from "../chain/clients.js";
 import { invalidateGateConfig } from "../chain/config.js";
 import { consensusOutcome, finalizeOnChain, minChallengerBond, readSubmission } from "../chain/actions.js";
 import { recordOpenedChallenge } from "../modules/submissions/challenge.js";
-import { recordTerminalVerdict } from "../modules/submissions/verdict.js";
+import { recordFinalizeFee, recordTerminalVerdict } from "../modules/submissions/verdict.js";
 import { isTransientError } from "./transient.js";
 
 /** The chain calls the indexer makes, gathered so the database-backed tests
@@ -162,6 +162,9 @@ export function buildChallengeExpiredPatch(params: { closedAt: Date }) {
   };
 }
 
+/** Event kinds this process has already warned that it does not handle. */
+const warnedKinds = new Set<string>();
+
 /** Idempotent by construction: every handler upserts on a unique key derived
  * from on-chain identity (chain_submission_id, (submission,reexecutor) pair,
  * etc.), so replaying the same event twice (e.g. after a restart) is safe. */
@@ -224,7 +227,7 @@ export async function handleEvent(
           .values({
             stellar_account: account,
             stake_amount: v.stake_amount.toString(),
-            stake_asset: "native",
+            stake_asset: env.BOND_ASSET_CONTRACT_ID,
             active: v.active,
           })
           .execute();
@@ -286,7 +289,7 @@ export async function handleEvent(
           .values({
             stellar_account: v.reexecutor,
             stake_amount: info.stake_amount.toString(),
-            stake_asset: "native",
+            stake_asset: env.BOND_ASSET_CONTRACT_ID,
             active: info.active,
             approved: info.approved,
           })
@@ -452,6 +455,9 @@ export async function handleEvent(
 
     // Published for integrators; nothing in the database mirrors them yet.
     case "attestation_lock_released":
+    case "admin_proposed":
+    case "admin_changed":
+    case "treasury_changed":
       break;
 
     case "bond_settled": {
@@ -557,6 +563,16 @@ export async function handleEvent(
       }
       break;
     }
+
+    // Most likely a contract newer than this backend: say so once, not once
+    // per event.
+    default:
+      if (!warnedKinds.has(kind)) {
+        warnedKinds.add(kind);
+        console.warn(
+          `[indexer] ignoring unhandled event kind "${kind}" (first seen in tx ${txHash}, ledger ${ledger})`
+        );
+      }
   }
 }
 
@@ -665,10 +681,11 @@ export async function maybeEarlyFinalize(submissionRowId: string, chainSubmissio
   const record = await indexerChain.readSubmission(chainSubmissionId);
   if (!record || record.finalized || !consensusOutcome(record)) return;
 
-  const { status, txHash } = await indexerChain.finalizeOnChain(chainSubmissionId);
-  await recordTerminalVerdict(submissionRowId, status, txHash, undefined, {
+  const sent = await indexerChain.finalizeOnChain(chainSubmissionId);
+  await recordTerminalVerdict(submissionRowId, sent.status, sent.txHash, undefined, {
     readSubmission: indexerChain.readSubmission,
   });
+  await recordFinalizeFee(submissionRowId, sent);
 }
 
 /** Early finalizations the event loop started and has not seen finish, by

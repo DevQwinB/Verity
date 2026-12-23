@@ -1,14 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Truncated } from "./truncated";
 import { Button, buttonClasses } from "./ui/button";
 import { canonicalJson } from "../lib/canonical";
+import { ScrollRegion } from "./ui/scroll-region";
 import {
   attestationFilename,
   verifyEd25519Signature,
   type SignatureCheckResult,
 } from "../lib/strkey";
-import { truncateMiddle } from "../lib/format";
 import type { Attestation } from "../lib/types";
 import { ExternalLink } from "@/components/ui/external-link";
 
@@ -92,12 +93,14 @@ export function AttestationCheck({
     <div className="space-y-3">
       <div>
         <p className="text-xs text-text-tertiary">Canonical JSON (exact signed bytes)</p>
-        <pre
+        <ScrollRegion
+          as="pre"
+          label="Canonical JSON"
           ref={canonicalRef}
           className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed text-text-secondary"
         >
           {attestation.canonical}
-        </pre>
+        </ScrollRegion>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -144,7 +147,7 @@ export function AttestationCheck({
             {result.signature.status === "valid" ? (
               <span className="font-medium text-status-verified">
                 Passed — valid for signer{" "}
-                {attestation.signer ? truncateMiddle(attestation.signer, 6, 6) : ""}
+                {attestation.signer ? <Truncated value={attestation.signer} /> : ""}
               </span>
             ) : result.signature.status === "unsupported" ? (
               <span className="text-text-secondary">

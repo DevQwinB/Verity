@@ -2,9 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, unstable_rethrow } from "next/navigation";
 import { backendGet, backendGetOrNull } from "../../../lib/server-api";
-import type { Attestation, GateConfig, ProofStatus } from "../../../lib/types";
+import { parseProofStatus } from "../../../lib/proof";
+import type { Attestation, GateConfig, SubmissionDetail } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { Badge } from "../../../components/ui/badge";
+import { ScrollRegion } from "../../../components/ui/scroll-region";
 import { VerdictBadge } from "../../../components/verdict-badge";
 import { AutoRefresh } from "../../../components/auto-refresh";
 import {
@@ -17,6 +19,8 @@ import {
 import { explorerUrl, NETWORK_PASSPHRASE } from "../../../lib/config";
 import { ChallengeWindowCountdown } from "../../../components/challenge-window-countdown";
 import { OpenChallengeButton } from "../../../components/open-challenge-button";
+import { CopyButton } from "../../../components/copy-button";
+import { Truncated } from "../../../components/truncated";
 import { AttestationCheck } from "../../../components/attestation-check";
 import { RelativeTime } from "../../../components/relative-time";
 import { submissionFingerprint } from "../../../lib/submission-status";
@@ -27,6 +31,8 @@ import { describeVerdict } from "../../../lib/verdict";
 import { ARTIFACT_HASH, previewArtifact } from "../../../lib/artifact-cache";
 import { loadArtifact } from "../../../lib/artifacts";
 import { ExternalLink } from "@/components/ui/external-link";
+import { describeChallenge } from "../../../lib/challenge-outcome";
+import { GLOSSARY_ANCHORS } from "../../../lib/glossary";
 
 /** The deployment's rules are read on every render too, so a refresh needs a
  * stand-in for them as well. */
@@ -74,6 +80,16 @@ export async function generateMetadata({
 
 const linkClass = "text-accent underline-offset-2 hover:underline";
 
+/** A small link from a section heading to its glossary entry. The hidden text
+ * names the topic, so a screen reader's list of links tells them apart. */
+function WhatIsThis({ anchor, topic }: { anchor: string; topic: string }) {
+  return (
+    <Link href={`/glossary#${anchor}`} className={`shrink-0 text-xs ${linkClass}`}>
+      What is this?<span className="sr-only"> {topic}, in the glossary</span>
+    </Link>
+  );
+}
+
 type ArtifactPreview = ReturnType<typeof previewArtifact> & { href: string };
 
 /** The start of the stored artifact behind a storage_ref. Null when there is
@@ -116,7 +132,7 @@ export default async function SubmissionDetailPage({
   const isDraft = submission.chain_submission_id === null;
 
   const [proof, attestation, input, functionBody, output] = await Promise.all([
-    settle(`/v1/submissions/${id}/proof`, backendGetOrNull<ProofStatus>(`/v1/submissions/${id}/proof`)),
+    settle(`/v1/submissions/${id}/proof`, backendGetOrNull<unknown>(`/v1/submissions/${id}/proof`)),
     settle(
       `/v1/submissions/${id}/attestation`,
       detail.has_attestation
@@ -197,7 +213,7 @@ export default async function SubmissionDetailPage({
       <dl className="grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
         <Fact label="Agent">
           <ExternalLink href={explorerUrl("account", submission.agent_id, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
-            {truncateMiddle(submission.agent_id, 8, 8)}
+            <Truncated value={submission.agent_id} head={8} tail={8} label="Agent account" />
           </ExternalLink>
         </Fact>
         {submission.escrow_value && (
@@ -209,16 +225,22 @@ export default async function SubmissionDetailPage({
         )}
         {submission.chain_tx_hash && submission.chain_submission_id && (
           <Fact label="Submit transaction">
-            <ExternalLink href={explorerUrl("tx", submission.chain_tx_hash, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
-              {truncateMiddle(submission.chain_tx_hash, 8, 8)}
-            </ExternalLink>
+            <div className="flex flex-wrap items-center gap-2">
+              <ExternalLink href={explorerUrl("tx", submission.chain_tx_hash, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
+                <Truncated value={submission.chain_tx_hash} head={8} tail={8} label="Submit transaction" />
+              </ExternalLink>
+              <CopyButton value={submission.chain_tx_hash} what="submit transaction hash" />
+            </div>
           </Fact>
         )}
         {submission.finalize_tx_hash && (
           <Fact label="Finalize transaction">
-            <ExternalLink href={explorerUrl("tx", submission.finalize_tx_hash, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
-              {truncateMiddle(submission.finalize_tx_hash, 8, 8)}
-            </ExternalLink>
+            <div className="flex flex-wrap items-center gap-2">
+              <ExternalLink href={explorerUrl("tx", submission.finalize_tx_hash, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
+                <Truncated value={submission.finalize_tx_hash} head={8} tail={8} label="Finalize transaction" />
+              </ExternalLink>
+              <CopyButton value={submission.finalize_tx_hash} what="finalize transaction hash" />
+            </div>
           </Fact>
         )}
       </dl>
@@ -235,6 +257,7 @@ export default async function SubmissionDetailPage({
         <CardBody className="space-y-5">
           <ArtifactBlock
             label={submission.task_type === "retrieval" ? "Request spec" : "Input"}
+            hashName="input hash"
             hash={submission.input_hash}
             artifact={input.ok ? input.value : null}
             failed={!input.ok}
@@ -242,6 +265,7 @@ export default async function SubmissionDetailPage({
           {submission.task_type === "deterministic" && (
             <ArtifactBlock
               label="Function body"
+              hashName="function hash"
               hash={submission.function_hash}
               artifact={functionBody.ok ? functionBody.value : null}
               failed={!functionBody.ok}
@@ -249,6 +273,7 @@ export default async function SubmissionDetailPage({
           )}
           <ArtifactBlock
             label="Claimed output"
+            hashName="claimed output hash"
             hash={submission.claimed_output_hash}
             artifact={output.ok ? output.value : null}
             failed={!output.ok}
@@ -258,7 +283,10 @@ export default async function SubmissionDetailPage({
 
       <Card>
         <CardHeader>
-          <h2 className="font-medium">Replay attestations</h2>
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-medium">Replay attestations</h2>
+            <WhatIsThis anchor={GLOSSARY_ANCHORS.attestation} topic="replay attestations" />
+          </div>
           {replays.length > 0 && (
             <p className="mt-1 text-xs text-text-tertiary">
               {votes.length} of {replays.length} assigned re-executor{replays.length === 1 ? "" : "s"} voted on-chain.
@@ -281,7 +309,7 @@ export default async function SubmissionDetailPage({
               {replays.map((r) => (
                 <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm">
                   <Link href={`/reexecutors/${r.reexecutor_id}`} className={`font-mono text-xs ${linkClass}`}>
-                    {truncateMiddle(r.reexecutor_account, 6, 6)}
+                    <Truncated value={r.reexecutor_account} label="Re-executor" />
                   </Link>
                   <div className="flex items-center gap-4">
                     {r.status === "confirmed_onchain" && r.match !== null ? (
@@ -330,7 +358,7 @@ export default async function SubmissionDetailPage({
                 {spot_checks.map((s) => (
                   <li key={s.id} className="flex items-center justify-between gap-3 px-5 py-3 text-sm">
                     <Link href={`/reexecutors/${s.reexecutor_id}`} className={`font-mono text-xs ${linkClass}`}>
-                      {truncateMiddle(s.reexecutor_account, 6, 6)}
+                      <Truncated value={s.reexecutor_account} label="Re-executor" />
                     </Link>
                     <span
                       className={
@@ -359,14 +387,17 @@ export default async function SubmissionDetailPage({
 
       <Card>
         <CardHeader>
-          <h2 className="font-medium">Challenge</h2>
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-medium">Challenge</h2>
+            <WhatIsThis anchor={GLOSSARY_ANCHORS.challenge} topic="challenges" />
+          </div>
         </CardHeader>
         <CardBody className="space-y-3">
           {challenge ? (
             <div className="space-y-2 text-sm">
               <p>
                 <ExternalLink href={explorerUrl("account", challenge.challenger_account, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
-                  {truncateMiddle(challenge.challenger_account, 6, 6)}
+                  <Truncated value={challenge.challenger_account} label="Challenger account" />
                 </ExternalLink>{" "}
                 bonded{" "}
                 <span className="font-mono">
@@ -374,15 +405,7 @@ export default async function SubmissionDetailPage({
                 </span>{" "}
                 against this submission <RelativeTime iso={challenge.opened_at} />.
               </p>
-              <p className="text-text-secondary">
-                {challenge.resolution === "upheld"
-                  ? "Upheld by bonded re-execution consensus: the work was found wrong. The challenger got their bond back plus a share of the agent's."
-                  : challenge.resolution === "rejected"
-                    ? "Rejected by bonded re-execution consensus: the work was found right. The challenger's bond went to the agent."
-                    : challenge.resolved_at
-                      ? "Expired: re-executors did not reach a consensus within a further window. Both bonds were returned."
-                      : "Open. It resolves when a quorum of re-executors reaches consensus, or expires one window after it was opened."}
-              </p>
+              <p className="text-text-secondary">{describeChallenge(challenge).detail}</p>
               {challenge.chain_tx_hash && (
                 <ExternalLink href={explorerUrl("tx", challenge.chain_tx_hash, networkPassphrase)} className={`text-xs ${linkClass}`}>
                   View challenge transaction
@@ -424,7 +447,7 @@ export default async function SubmissionDetailPage({
               {attestation.value.signer && (
                 <Fact label="Signer">
                   <ExternalLink href={explorerUrl("account", attestation.value.signer, networkPassphrase)} className={`font-mono text-xs ${linkClass}`}>
-                    {truncateMiddle(attestation.value.signer, 8, 8)}
+                    <Truncated value={attestation.value.signer} head={8} tail={8} label="Signer account" />
                   </ExternalLink>
                 </Fact>
               )}
@@ -432,9 +455,13 @@ export default async function SubmissionDetailPage({
                 <span className="break-all font-mono text-xs text-text-secondary">{attestation.value.signature}</span>
               </Fact>
             </dl>
-            <pre className="max-h-64 overflow-auto rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed text-text-secondary">
+            <ScrollRegion
+              as="pre"
+              label="Signed attestation payload"
+              className="max-h-64 overflow-auto rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed text-text-secondary"
+            >
               {JSON.stringify(attestation.value.payload, null, 2)}
-            </pre>
+            </ScrollRegion>
             <AttestationCheck
               attestation={attestation.value}
               chainSubmissionId={submission.chain_submission_id}
@@ -458,21 +485,97 @@ export default async function SubmissionDetailPage({
 
       <Card>
         <CardHeader>
-          <h2 className="font-medium">Proof status</h2>
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-medium">Proof status</h2>
+            <WhatIsThis anchor={GLOSSARY_ANCHORS.proof} topic="proofs of re-execution" />
+          </div>
         </CardHeader>
         <CardBody>
           {!proof.ok ? (
             <p className="max-w-prose text-sm text-text-tertiary">Proof status could not be loaded right now.</p>
-          ) : proof.value?.available ? (
-            <p className="text-sm text-status-verified">A ZK proof artifact is available.</p>
           ) : (
-            <p className="max-w-prose text-sm text-text-secondary">
-              {proof.value?.reason ??
-                "ZK proving is not active in Phase 1. Verdicts come from bonded re-execution, not cryptographic proof."}
-            </p>
+            <ProofRecord json={proof.value} passphrase={networkPassphrase} />
           )}
         </CardBody>
       </Card>
+    </div>
+  );
+}
+
+function ProofRecord({ json, passphrase }: { json: unknown; passphrase: string }) {
+  // A 404 arrives as null: nothing is recorded.
+  const proof = json === null ? ({ kind: "none", reason: null } as const) : parseProofStatus(json);
+
+  if (proof.kind === "unknown") {
+    console.error("Unrecognised proof status response:", json);
+    return <p className="max-w-prose text-sm text-text-tertiary">Proof status could not be read.</p>;
+  }
+  if (proof.kind === "none") {
+    return (
+      <p className="max-w-prose text-sm text-text-secondary">
+        {proof.reason ??
+          "ZK proving is not active in Phase 1. Verdicts come from bonded re-execution, not cryptographic proof."}
+      </p>
+    );
+  }
+
+  const link = "text-accent underline-offset-2 hover:underline";
+  const ms = proof.proving_time_ms;
+  return (
+    <div className="space-y-3 text-sm">
+      <p className={proof.verified_onchain === true ? "text-status-verified" : "text-text-secondary"}>
+        {proof.verified_onchain === true ? "Checked on-chain" : "Recorded, not verified on-chain"}
+      </p>
+      <dl className="grid gap-x-6 gap-y-1 text-text-secondary sm:grid-cols-[max-content_1fr]">
+        {proof.proof_system && (
+          <>
+            <dt className="text-text-tertiary">Proof system</dt>
+            <dd>{proof.proof_system}</dd>
+          </>
+        )}
+        {proof.verifier_contract && (
+          <>
+            <dt className="text-text-tertiary">Verifier contract</dt>
+            <dd>
+              <a
+                href={explorerUrl("contract", proof.verifier_contract, passphrase)}
+                target="_blank"
+                rel="noreferrer"
+                className={`font-mono ${link}`}
+              >
+                {truncateMiddle(proof.verifier_contract, 6, 6)}
+              </a>
+            </dd>
+          </>
+        )}
+        {proof.tx_hash && (
+          <>
+            <dt className="text-text-tertiary">Transaction</dt>
+            <dd>
+              <a
+                href={explorerUrl("tx", proof.tx_hash, passphrase)}
+                target="_blank"
+                rel="noreferrer"
+                className={`font-mono ${link}`}
+              >
+                {truncateMiddle(proof.tx_hash, 6, 6)}
+              </a>
+            </dd>
+          </>
+        )}
+        {ms !== null && (
+          <>
+            <dt className="text-text-tertiary">Proving time</dt>
+            <dd className="tabular-nums">{ms < 1000 ? `${ms} ms` : formatDuration(Math.round(ms / 1000))}</dd>
+          </>
+        )}
+        {proof.cost !== null && (
+          <>
+            <dt className="text-text-tertiary">Cost</dt>
+            <dd className="tabular-nums">{proof.cost}</dd>
+          </>
+        )}
+      </dl>
     </div>
   );
 }
@@ -507,11 +610,13 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 
 function ArtifactBlock({
   label,
+  hashName,
   hash,
   artifact,
   failed,
 }: {
   label: string;
+  hashName: string;
   hash: string | null;
   artifact: ArtifactPreview | null;
   failed?: boolean;
@@ -520,7 +625,14 @@ function ArtifactBlock({
     <div>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-sm text-text-secondary">{label}</h3>
-        {hash && <span className="font-mono text-xs text-text-tertiary">sha256 {truncateMiddle(hash, 10, 10)}</span>}
+        {hash && (
+          <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-text-tertiary">
+            <span>
+              sha256 <Truncated value={hash} head={10} tail={10} />
+            </span>
+            <CopyButton value={hash} what={hashName} />
+          </div>
+        )}
       </div>
       {failed ? (
         <p className="mt-2 text-sm text-text-tertiary">Could not be loaded right now.</p>
@@ -528,9 +640,13 @@ function ArtifactBlock({
         <p className="mt-2 text-sm text-text-tertiary">Not stored on this deployment.</p>
       ) : (
         <>
-          <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed">
+          <ScrollRegion
+            as="pre"
+            label={`${label} artifact`}
+            className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-surface p-3 font-mono text-xs leading-relaxed"
+          >
             {artifact.preview}
-          </pre>
+          </ScrollRegion>
           {artifact.truncated && (
             <p className="mt-2 text-xs text-text-tertiary">
               Shortened.{" "}

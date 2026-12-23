@@ -76,6 +76,7 @@ and `backend/src/chain/canonical.ts`.
 | `scripts/` | Deploy, bootstrap, approve, bindings, dev runner, smoke test |
 | `docs/DEPLOY.md` | Running a public deployment from the container images |
 | `docs/MAINNET.md` | Mainnet readiness checklist and current blockers |
+| `docs/PROOF_SETTLED_DISPUTES.md` | Design for EscrowGate v2, which settles a challenge by a RISC Zero proof (in review, not deployed) |
 
 ## Run it
 
@@ -496,11 +497,12 @@ keeps taking bonds in its own asset:
    `input_hash` differs (`EscrowInputMismatch`), even one that verified.
    `None` accepts any input, for a poster who does not know it in advance.
 2. The payee reads the escrow with `get_escrow(escrow_id)` and submits to
-   EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to the
-   escrow id: 32 bytes, all zero except the last 8, which hold the id
-   big-endian. Its bond is posted in the gate's asset, not in USDC. Through
-   this API, send those 32 bytes as 64 hex characters in `escrow_ref` (in the
-   dashboard, the escrow reference field): escrow `7` is 62 zeros then `07`.
+   EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to
+   what the marketplace's read-only `escrow_ref(escrow_id)` returns: 32 bytes,
+   the SHA-256 of the marketplace's own address and the escrow id, so it names
+   this escrow of this marketplace and no other. Its bond is posted in the
+   gate's asset, not in USDC. Through this API, send those 32 bytes as 64 hex
+   characters in `escrow_ref` (in the dashboard, the escrow reference field).
    A reference in that 32-byte hex form is committed as it is; any other string
    is committed as its SHA-256, which `release()` will not match.
 3. Once there is a verdict, anyone calls `release(escrow_id, submission_id)`.
@@ -553,6 +555,19 @@ testnet transaction and locks a real bond:
 
 ```bash
 AGENT_SECRET_KEY=S... pnpm --filter @verity/sdk exec tsx examples/submit.ts
+```
+
+`client.getProof(id)` reads a submission's proof record without logging in. It
+returns `{ kind: "none", reason }` when no proof is stored (every submission on
+EscrowGate v1), or `{ kind: "recorded", proofSystem, verifierContract, txHash,
+verifiedOnchain, provingTimeMs, cost, createdAt }`, and throws on any other
+response. It reports the record; it does not re-verify the proof. This example
+needs no key and sends no transaction. It prints the verdict, its resolution
+method and the proof record with stellar.expert links, and exits `1` when the
+verdict credits `zk_proof` but no record says the proof was verified on-chain:
+
+```bash
+SUBMISSION_ID=<uuid> pnpm --filter @verity/sdk exec tsx examples/proof.ts
 ```
 
 ## API

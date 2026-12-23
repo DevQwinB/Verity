@@ -34,3 +34,19 @@ fn image_id_is_sixty_four_lowercase_hex_on_one_line() {
 fn image_id_is_deterministic() {
     assert_eq!(prover(&["image-id"]).stdout, prover(&["image-id"]).stdout);
 }
+
+#[test]
+fn image_id_matches_the_one_execute_reports() {
+    let input = std::env::temp_dir().join(format!("verity-image-id-{}.json", std::process::id()));
+    std::fs::write(&input, b"{}").unwrap();
+    let out = prover(&["execute", "--input", input.to_str().unwrap()]);
+    std::fs::remove_file(&input).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = String::from_utf8(prover(&["image-id"]).stdout).unwrap();
+    assert_eq!(report["image_id"], id.trim_end());
+}

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useWallet } from "../../../components/wallet-provider";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { Button, buttonClasses } from "../../../components/ui/button";
+import { ScrollRegion } from "../../../components/ui/scroll-region";
 import { LiveStatus } from "../../../components/live-status";
 import { registerReexecutor, relayReexecutorStake, ActionTimeoutError } from "../../../lib/client-api";
 import { assertWalletNetwork, signXdr, WalletError, wrongNetworkMessage } from "../../../lib/wallet";
@@ -266,9 +267,13 @@ pnpm --filter @verity/reexecutor-agent start`;
             Work is only assigned to accounts whose worker is actively running and polling. Start one with this deployment&apos;s settings:
           </p>
           <div className="relative">
-            <pre className="overflow-x-auto rounded-lg border border-border-strong bg-surface p-4 font-mono text-xs text-text-primary">
+            <ScrollRegion
+              as="pre"
+              label="Worker command"
+              className="overflow-x-auto rounded-lg border border-border-strong bg-surface p-4 font-mono text-xs text-text-primary"
+            >
               {workerCommand}
-            </pre>
+            </ScrollRegion>
             <button
               type="button"
               onClick={handleCopy}

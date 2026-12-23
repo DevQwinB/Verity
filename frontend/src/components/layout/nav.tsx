@@ -20,6 +20,7 @@ const LINKS = [
   { href: "/reports", label: "Reports" },
   { href: "/taxonomy", label: "Taxonomy" },
   { href: "/status", label: "Status" },
+  { href: "/glossary", label: "Glossary" },
 ];
 
 export function Nav() {

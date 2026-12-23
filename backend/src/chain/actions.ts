@@ -4,6 +4,7 @@ import { env } from "../config/env.js";
 import { escrowGateAsKeeper } from "./clients.js";
 import { withKeeperLock } from "./keeper.js";
 import { fromChainResolutionMethod, fromChainVerdict } from "./mappers.js";
+import { readFeeCharged } from "./rpc.js";
 
 function isTransactionStillPending(err: unknown): boolean {
   if (!err) return false;
@@ -86,9 +87,23 @@ export function minChallengerBond(record: SubmissionRecord): bigint {
   return (record.escrow_value * BigInt(record.cfg_challenger_bond_min_bps)) / 10000n;
 }
 
-export interface KeeperTxResult {
-  status: string;
+export interface KeeperTx {
   txHash: string | null;
+  /** What the transaction cost. Null when none was sent or it could not be read. */
+  feeStroops: bigint | null;
+}
+
+export interface KeeperTxResult extends KeeperTx {
+  status: string;
+}
+
+/** Runs one keeper call and adds the fee it paid, read after the keeper lock
+ * is released so that a slow RPC does not hold up the next transaction. */
+async function withFee<T extends { txHash: string | null }>(
+  call: () => Promise<T>
+): Promise<T & { feeStroops: bigint | null }> {
+  const sent = await withKeeperLock(call);
+  return { ...sent, feeStroops: sent.txHash ? await readFeeCharged(sent.txHash) : null };
 }
 
 /** finalize() legitimately has nothing to do in several states — already
@@ -96,7 +111,7 @@ export interface KeeperTxResult {
  * ledger after consensus formed. Simulation then reports a pure read, which
  * the SDK refuses to sign and send; the simulated verdict is the answer. */
 export function finalizeOnChain(chainSubmissionId: string): Promise<KeeperTxResult> {
-  return withKeeperLock(async () => {
+  return withFee(async () => {
     const tx = await escrowGateAsKeeper.finalize(
       { submission_id: BigInt(chainSubmissionId) },
       { timeoutInSeconds: env.KEEPER_TX_TIMEOUT_S }
@@ -113,7 +128,7 @@ export function finalizeOnChain(chainSubmissionId: string): Promise<KeeperTxResu
 }
 
 export function resolveChallengeOnChain(chainSubmissionId: string): Promise<KeeperTxResult> {
-  return withKeeperLock(async () => {
+  return withFee(async () => {
     const tx = await escrowGateAsKeeper.resolve_challenge(
       {
         submission_id: BigInt(chainSubmissionId),
@@ -134,9 +149,9 @@ export function resolveChallengeOnChain(chainSubmissionId: string): Promise<Keep
  * slashes a vote the consensus proved wrong in this same call, before the
  * lock comes off — whether and how much is decided entirely on-chain, so
  * there is no separate slash step and nothing for this caller to choose.
- * Returns the transaction hash, or null if the lock was already released. */
-export function releaseAttestationLockOnChain(chainSubmissionId: string, reexecutor: string): Promise<string | null> {
-  return withKeeperLock(async () => {
+ * The transaction hash is null if the lock was already released. */
+export function releaseAttestationLockOnChain(chainSubmissionId: string, reexecutor: string): Promise<KeeperTx> {
+  return withFee(async () => {
     try {
       const tx = await escrowGateAsKeeper.release_attestation_lock(
         {
@@ -147,9 +162,9 @@ export function releaseAttestationLockOnChain(chainSubmissionId: string, reexecu
       );
       const sent = await signAndSendKeeperTx<any>(tx);
       sent.result.unwrap();
-      return sent.sendTransactionResponse?.hash ?? null;
+      return { txHash: sent.sendTransactionResponse?.hash ?? null };
     } catch (err) {
-      if (contractErrorName(err) === "AttestationAlreadyReleased") return null;
+      if (contractErrorName(err) === "AttestationAlreadyReleased") return { txHash: null };
       throw err;
     }
   });

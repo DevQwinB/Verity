@@ -73,7 +73,7 @@ function runInWorker(functionSource: string, inputJson: string): Promise<WorkerR
       WALL_CLOCK_MS
     );
     worker.once("message", (message: WorkerResult) => finish(message));
-    worker.once("error", (err) => finish({ kind: "host-error", reason: err.message }));
+    worker.once("error", (err) => finish({ kind: "host-error", reason: err instanceof Error ? err.message : String(err) }));
     worker.once("exit", (code) => finish({ kind: "host-error", reason: `sandbox worker exited with code ${code} before answering` }));
   });
 }

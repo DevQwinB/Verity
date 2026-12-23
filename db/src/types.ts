@@ -52,6 +52,8 @@ export interface SubmissionTable {
   settled_at: Timestamp | null;
   resolution_method: SubmissionResolutionMethod | null;
   finalize_tx_hash: string | null;
+  /** Fee the keeper paid for `finalize_tx_hash`. Null when it did not send it, or the fee could not be read. */
+  finalize_fee_stroops: string | null;
   escrow_value: string | null;
   min_challenger_bond: string | null;
   /** When a retrieval submission was escalated to a full replay quorum (mismatch, challenge, or agent flagged). */
@@ -102,6 +104,8 @@ export interface ReplayTable {
   tx_hash: string | null;
   slash_tx_hash: string | null;
   lock_released_at: Timestamp | null;
+  /** Fee the keeper paid to release this vote's stake lock. */
+  lock_release_fee_stroops: string | null;
   assigned_at: GeneratedTimestamp;
   executed_at: Timestamp | null;
 }

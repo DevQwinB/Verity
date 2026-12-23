@@ -6,6 +6,8 @@ import { backendGet, backendGetOrNull } from "../../../lib/server-api";
 import type { GateConfig, Reexecutor, SlashingEvent } from "../../../lib/types";
 import { Card, CardBody, CardHeader } from "../../../components/ui/card";
 import { ReexecutorStatus, reexecutorStanding } from "../../../components/reexecutor-status";
+import { CopyButton } from "../../../components/copy-button";
+import { Truncated } from "../../../components/truncated";
 import { WithdrawStake } from "../../../components/withdraw-stake";
 import { RelativeTime } from "../../../components/relative-time";
 import {
@@ -64,7 +66,12 @@ export default async function ReexecutorDetailPage({
           <Link href="/reexecutors" className="text-xs text-text-tertiary hover:text-text-secondary">
             ← Re-executors
           </Link>
-          <h1 className="mt-2 font-mono text-xl">{truncateMiddle(reexecutor.stellar_account, 8, 8)}</h1>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <h1 className="font-mono text-xl">
+              <Truncated value={reexecutor.stellar_account} head={8} tail={8} label="Re-executor" />
+            </h1>
+            <CopyButton value={reexecutor.stellar_account} what="re-executor account" />
+          </div>
           <ExternalLink
             href={explorerUrl("account", reexecutor.stellar_account, config.network_passphrase)}
             className="text-xs text-accent underline-offset-2 hover:underline"

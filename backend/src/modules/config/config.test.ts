@@ -23,6 +23,9 @@ Object.assign(process.env, {
 const { escrowGateAsKeeper } = await import("../../chain/clients.js");
 const { attestationSigningKey } = await import("../attestations/export.js");
 const { buildApp } = await import("../../app.js");
+const { env } = await import("../../config/env.js");
+const { tokenReader } = await import("../../chain/token-info.js");
+tokenReader.read = async (_id, method) => (method === "symbol" ? "native" : 7);
 
 const mockGateConfig = {
   min_stake_floor: 5000000000n,
@@ -54,6 +57,10 @@ test("/v1/config returns attestation_signing_key matching configured attestor", 
   const data = res.json();
   assert.equal(data.attestation_signing_key, attestor.publicKey());
   assert.equal(data.attestation_signing_key, attestationSigningKey);
+  assert.equal(typeof data.bond_asset, "object");
+  assert.equal(data.bond_asset.contract_id, env.BOND_ASSET_CONTRACT_ID);
+  assert.equal(data.bond_asset.symbol, "native");
+  assert.equal(data.bond_asset.decimals, 7);
 });
 
 test("stellar.toml includes VERITY_ATTESTATION_SIGNING_KEY", async () => {

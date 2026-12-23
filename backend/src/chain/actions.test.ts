@@ -31,6 +31,14 @@ const {
   winningVote,
 } = await import("./actions.js");
 const { escrowGateAsKeeper } = await import("./clients.js");
+const { server } = await import("./rpc.js");
+
+// The keeper calls look up the fee of what they sent; no test here may reach the network.
+const feeLookups: string[] = [];
+server.getTransaction = (async (hash: string) => {
+  feeLookups.push(hash);
+  return { status: "SUCCESS", resultXdr: { feeCharged: 51057n } };
+}) as any;
 
 const record = (fields: Partial<SubmissionRecord>) => fields as SubmissionRecord;
 
@@ -159,8 +167,11 @@ describe("keeper transactions timeout option", () => {
       };
     }) as any;
     try {
-      await finalizeOnChain("42");
+      feeLookups.length = 0;
+      const res = await finalizeOnChain("42");
       assert.deepEqual(passedOptions, { timeoutInSeconds: 30 });
+      assert.deepEqual(res, { status: "verified", txHash: null, feeStroops: null });
+      assert.deepEqual(feeLookups, [], "nothing was sent, so there is no fee to look up");
     } finally {
       escrowGateAsKeeper.finalize = orig;
     }
@@ -181,7 +192,7 @@ describe("keeper transactions timeout option", () => {
     try {
       const res = await resolveChallengeOnChain("42");
       assert.deepEqual(passedOptions, { timeoutInSeconds: 30 });
-      assert.equal(res.txHash, "abc123hash");
+      assert.deepEqual(res, { status: "verified", txHash: "abc123hash", feeStroops: 51057n });
     } finally {
       escrowGateAsKeeper.resolve_challenge = orig;
     }
@@ -200,9 +211,9 @@ describe("keeper transactions timeout option", () => {
       };
     }) as any;
     try {
-      const hash = await releaseAttestationLockOnChain("42", "GACCOUNT123");
+      const res = await releaseAttestationLockOnChain("42", "GACCOUNT123");
       assert.deepEqual(passedOptions, { timeoutInSeconds: 30 });
-      assert.equal(hash, "def456hash");
+      assert.deepEqual(res, { txHash: "def456hash", feeStroops: 51057n });
     } finally {
       escrowGateAsKeeper.release_attestation_lock = orig;
     }

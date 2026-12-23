@@ -72,7 +72,7 @@ fn execute(path: &PathBuf) -> Result<String> {
     let env = ExecutorEnv::builder().write_slice(&input).build()?;
     let session = default_executor().execute(env, VALUATION_ELF)?;
     Ok(serde_json::json!({
-        "image_id": hex::encode(Digest::from(VALUATION_ID)),
+        "image_id": image_id(),
         "journal": hex::encode(&session.journal.bytes),
         "cycles": session.cycles(),
     })
