@@ -21,6 +21,7 @@ Pages live under `src/app`:
 - `/challenges`: Challenge and dispute dashboard
 - `/reports`: Verification rates (live counts by marketplace, task type and status, plus the slash count)
 - `/taxonomy`: Verification taxonomy and classification reference
+- `/glossary`: Plain-language definitions of the dashboard's terms, each with an anchor (`/glossary#challenge-window`); its numbers come from `/v1/config`
 
 ## Running it
 
