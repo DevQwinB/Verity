@@ -10,6 +10,7 @@ import {
 } from "../lib/strkey";
 import { truncateMiddle } from "../lib/format";
 import type { Attestation } from "../lib/types";
+import { ExternalLink } from "@/components/ui/external-link";
 
 const README_VERIFY_ATTESTATION_URL =
   "https://github.com/DevQwinB/Verity/blob/main/README.md#verify-an-attestation";
@@ -148,14 +149,12 @@ export function AttestationCheck({
             ) : result.signature.status === "unsupported" ? (
               <span className="text-text-secondary">
                 This browser does not support WebCrypto Ed25519. Download the JSON and run the{" "}
-                <a
+                <ExternalLink
                   href={README_VERIFY_ATTESTATION_URL}
-                  target="_blank"
-                  rel="noreferrer"
                   className="text-accent underline-offset-2 hover:underline"
                 >
                   README verification script
-                </a>
+                </ExternalLink>
                 .
               </span>
             ) : (
@@ -171,14 +170,12 @@ export function AttestationCheck({
         This check only shows that the record is self-consistent and was signed by the key shown
         above — not that the work or verdict is correct. Trusting that key means comparing it with
         the operator&apos;s published key (see{" "}
-        <a
+        <ExternalLink
           href={README_VERIFY_ATTESTATION_URL}
-          target="_blank"
-          rel="noreferrer"
           className="text-accent underline-offset-2 hover:underline"
         >
           Verify an attestation in the README
-        </a>
+        </ExternalLink>
         ).
       </p>
     </div>

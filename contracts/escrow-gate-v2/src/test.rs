@@ -2,13 +2,17 @@
 // A focused set of EscrowGate v1's tests, run against v2 to show the copy
 // behaves exactly like v1. The full v1 suite stays in contracts/escrow-gate.
 
-use crate::{EscrowGateV2, EscrowGateV2Client};
+use crate::{EscrowGateV2, EscrowGateV2Client, RISC0_GROTH16};
 use example_marketplace_escrow::{ExampleMarketplaceEscrow, ExampleMarketplaceEscrowClient};
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
     token, Address, BytesN, Env,
 };
 use verity_common::{ConfigRecord, Error, Resolution, ResolutionMethod, TaskType, Verdict};
+use zk_verifier_registry::{ZkVerifierRegistry, ZkVerifierRegistryClient};
+
+/// A stand-in RISC Zero verifier with the real interface (#490).
+pub(crate) mod mock_verifier;
 
 const STROOP: i128 = 1;
 const XLM: i128 = 10_000_000 * STROOP;
@@ -36,6 +40,9 @@ struct World<'a> {
     admin: Address,
     token: token::Client<'a>,
     token_admin: token::StellarAssetClient<'a>,
+    /// The real ZkVerifierRegistry, with `verifier` registered as `risc0_g16`.
+    registry: ZkVerifierRegistryClient<'a>,
+    verifier: Address,
 }
 
 fn setup(e: &Env) -> World<'_> {
@@ -49,10 +56,26 @@ fn setup_with(e: &Env, config: ConfigRecord) -> World<'_> {
     let token = token::Client::new(e, &sac.address());
     let token_admin = token::StellarAssetClient::new(e, &sac.address());
 
-    let id = e.register(EscrowGateV2, (admin.clone(), sac.address(), config));
+    let registry_id = e.register(ZkVerifierRegistry, (admin.clone(),));
+    let registry = ZkVerifierRegistryClient::new(e, &registry_id);
+    let verifier = Address::generate(e);
+    registry.register_verifier(&admin, &RISC0_GROTH16, &verifier);
+
+    let id = e.register(
+        EscrowGateV2,
+        (admin.clone(), sac.address(), config, registry_id),
+    );
     let client = EscrowGateV2Client::new(e, &id);
 
-    World { e: e.clone(), client, admin, token, token_admin }
+    World {
+        e: e.clone(),
+        client,
+        admin,
+        token,
+        token_admin,
+        registry,
+        verifier,
+    }
 }
 
 fn fund(w: &World, who: &Address, amount: i128) {
@@ -69,6 +92,7 @@ fn submit_default(w: &World, agent: &Address) -> u64 {
         &BytesN::from_array(&w.e, &[2u8; 32]),
         &BytesN::from_array(&w.e, &[3u8; 32]),
         &(50 * XLM), // 5% of escrow_value, exactly the min bond
+        &None,
     )
 }
 
@@ -87,7 +111,12 @@ fn get_bond_asset_returns_the_token_the_gate_was_deployed_with() {
     let other = e.register_stellar_asset_contract_v2(w.admin.clone());
     let id = e.register(
         EscrowGateV2,
-        (w.admin.clone(), other.address(), default_config()),
+        (
+            w.admin.clone(),
+            other.address(),
+            default_config(),
+            w.registry.address.clone(),
+        ),
     );
     let second = EscrowGateV2Client::new(&e, &id);
     assert_eq!(second.get_bond_asset(), Some(other.address()));
@@ -124,6 +153,7 @@ fn submit_rejects_bond_below_minimum() {
         &BytesN::from_array(&e, &[2u8; 32]),
         &BytesN::from_array(&e, &[3u8; 32]),
         &(10 * XLM), // below the 5% = 50 XLM floor
+        &None,
     );
     assert!(matches!(res, Err(Ok(Error::BondTooLow))));
 }
@@ -385,6 +415,7 @@ fn example_marketplace_releases_a_verified_escrow_against_v2() {
         &w.token.address,
         &(1000 * XLM),
         &(1000 * XLM),
+        &None,
         &(e.ledger().timestamp() + 86_400),
     );
     let submission_id = w.client.submit(
@@ -395,6 +426,7 @@ fn example_marketplace_releases_a_verified_escrow_against_v2() {
         &BytesN::from_array(&e, &[2u8; 32]),
         &BytesN::from_array(&e, &[3u8; 32]),
         &(50 * XLM),
+        &None,
     );
 
     // Gated on v2's finalize(): nothing is paid before the window elapses.
@@ -411,6 +443,501 @@ fn example_marketplace_releases_a_verified_escrow_against_v2() {
     assert_eq!(w.token.balance(&agent), 950 * XLM + 50 * XLM + 1000 * XLM);
     assert_eq!(w.token.balance(&mkt_id), 0);
     assert!(mkt.get_escrow(&escrow_id).unwrap().released);
+}
+
+// ── The proof verifier, frozen at submit (#499) ─────────────────────────────
+
+mod proof_verifier {
+    use super::*;
+
+    const ESCROW: i128 = 1000 * XLM;
+    const BOND: i128 = 50 * XLM;
+
+    fn submit_on(
+        client: &EscrowGateV2Client<'_>,
+        e: &Env,
+        agent: &Address,
+        image_id: Option<BytesN<32>>,
+    ) -> Result<u64, Error> {
+        match client.try_submit(
+            agent,
+            &BytesN::from_array(e, &[1u8; 32]),
+            &ESCROW,
+            &TaskType::Deterministic,
+            &BytesN::from_array(e, &[2u8; 32]),
+            &BytesN::from_array(e, &[3u8; 32]),
+            &BOND,
+            &image_id,
+        ) {
+            Ok(Ok(id)) => Ok(id),
+            Err(Ok(err)) => Err(err),
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    /// A reviewed program (#496) on `client`, so `submit` gets as far as the
+    /// registry read.
+    fn provable_on(w: &World, client: &EscrowGateV2Client<'_>) -> Option<BytesN<32>> {
+        let id = BytesN::from_array(&w.e, &[7u8; 32]);
+        if !client.is_task_program(&id) {
+            client.register_task_program(&w.admin, &id, &soroban_sdk::symbol_short!("guest"));
+        }
+        Some(id)
+    }
+
+    fn provable(w: &World) -> Option<BytesN<32>> {
+        provable_on(w, &w.client)
+    }
+
+    fn funded_agent(w: &World) -> Address {
+        let agent = Address::generate(&w.e);
+        fund(w, &agent, ESCROW);
+        agent
+    }
+
+    #[test]
+    fn the_constructor_stores_the_registry() {
+        let e = Env::default();
+        let w = setup(&e);
+        assert_eq!(w.client.get_registry(), Some(w.registry.address.clone()));
+    }
+
+    #[test]
+    fn a_provable_submission_freezes_the_registered_verifier() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        let id = submit_on(&w.client, &e, &agent, provable(&w)).unwrap();
+
+        assert_eq!(w.client.get_proof_verifier(&id), Some(w.verifier.clone()));
+    }
+
+    #[test]
+    fn a_later_registry_change_does_not_move_a_frozen_verifier() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        let first = submit_on(&w.client, &e, &agent, provable(&w)).unwrap();
+
+        // Deregistering leaves the submission's verifier as it was.
+        w.registry.deregister_verifier(&w.admin, &RISC0_GROTH16);
+        assert_eq!(
+            w.client.get_proof_verifier(&first),
+            Some(w.verifier.clone())
+        );
+
+        // So does replacing the entry, while a new submission takes the new one.
+        let replacement = Address::generate(&e);
+        w.registry
+            .register_verifier(&w.admin, &RISC0_GROTH16, &replacement);
+        assert_eq!(
+            w.client.get_proof_verifier(&first),
+            Some(w.verifier.clone())
+        );
+
+        fund(&w, &agent, ESCROW);
+        let second = submit_on(&w.client, &e, &agent, provable(&w)).unwrap();
+        assert_eq!(w.client.get_proof_verifier(&second), Some(replacement));
+    }
+
+    #[test]
+    fn a_provable_submission_with_no_registered_verifier_is_refused_and_moves_nothing() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        w.registry.deregister_verifier(&w.admin, &RISC0_GROTH16);
+
+        assert_eq!(
+            submit_on(&w.client, &e, &agent, provable(&w)),
+            Err(Error::VerifierNotRegistered)
+        );
+        assert_eq!(w.token.balance(&agent), ESCROW);
+        assert_eq!(w.token.balance(&w.client.address), 0);
+        assert!(w.client.get_submission(&1).is_none());
+        assert_eq!(w.client.get_proof_verifier(&1), None);
+    }
+
+    #[test]
+    fn a_submission_without_an_image_id_never_calls_the_registry() {
+        let e = Env::default();
+        let w = setup(&e);
+        // A gate whose "registry" is not a contract at all: any call into it
+        // would fail the invocation.
+        let not_a_contract = Address::generate(&e);
+        let id = e.register(
+            EscrowGateV2,
+            (
+                w.admin.clone(),
+                w.token.address.clone(),
+                default_config(),
+                not_a_contract,
+            ),
+        );
+        let gate = EscrowGateV2Client::new(&e, &id);
+        let agent = funded_agent(&w);
+
+        let submission = submit_on(&gate, &e, &agent, None).unwrap();
+        assert_eq!(gate.get_proof_verifier(&submission), None);
+
+        // The control: a provable submission on the same gate does call it.
+        fund(&w, &agent, ESCROW);
+        let attempt = gate.try_submit(
+            &agent,
+            &BytesN::from_array(&e, &[1u8; 32]),
+            &ESCROW,
+            &TaskType::Deterministic,
+            &BytesN::from_array(&e, &[2u8; 32]),
+            &BytesN::from_array(&e, &[3u8; 32]),
+            &BOND,
+            &provable_on(&w, &gate),
+        );
+        // Not a contract error from the gate: the call into the registry fails.
+        assert!(
+            matches!(attempt, Err(Err(_))),
+            "a provable submit must read the registry: {attempt:?}"
+        );
+    }
+}
+
+// ── The task program's image ID (#495) ──────────────────────────────────────
+
+mod program_commitment {
+    use super::*;
+    use crate::events::{ProgramCommitted, SubmissionCreated};
+    use soroban_sdk::events::Event as _;
+    use soroban_sdk::testutils::Events as _;
+    use soroban_sdk::xdr::ToXdr as _;
+
+    const ESCROW: i128 = 1000 * XLM;
+    const BOND: i128 = 50 * XLM;
+
+    pub(super) fn image(w: &World, byte: u8) -> BytesN<32> {
+        BytesN::from_array(&w.e, &[byte; 32])
+    }
+
+    /// An image the admin has registered (#496), so `submit` accepts it.
+    pub(super) fn registered(w: &World, byte: u8) -> BytesN<32> {
+        let id = image(w, byte);
+        w.client
+            .register_task_program(&w.admin, &id, &soroban_sdk::symbol_short!("guest"));
+        id
+    }
+
+    pub(super) fn submit_with(
+        w: &World,
+        agent: &Address,
+        task_type: TaskType,
+        image_id: Option<BytesN<32>>,
+    ) -> Result<u64, Error> {
+        match w.client.try_submit(
+            agent,
+            &BytesN::from_array(&w.e, &[1u8; 32]),
+            &ESCROW,
+            &task_type,
+            &BytesN::from_array(&w.e, &[2u8; 32]),
+            &BytesN::from_array(&w.e, &[3u8; 32]),
+            &BOND,
+            &image_id,
+        ) {
+            Ok(Ok(id)) => Ok(id),
+            Err(Ok(err)) => Err(err),
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    pub(super) fn funded_agent(w: &World) -> Address {
+        let agent = Address::generate(&w.e);
+        fund(w, &agent, ESCROW);
+        agent
+    }
+
+    /// The contract's events from the last call, as XDR.
+    pub(super) fn last_events(w: &World) -> std::vec::Vec<soroban_sdk::xdr::ContractEvent> {
+        w.e.events().all().events().to_vec()
+    }
+
+    #[test]
+    fn get_image_id_returns_exactly_what_submit_committed() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        let id = submit_with(&w, &agent, TaskType::Deterministic, Some(registered(&w, 0xab))).unwrap();
+
+        assert_eq!(w.client.get_image_id(&id), Some(image(&w, 0xab)));
+    }
+
+    #[test]
+    fn program_committed_is_published_once_right_after_submission_created() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        let id = submit_with(&w, &agent, TaskType::Deterministic, Some(registered(&w, 0xab))).unwrap();
+
+        let events = last_events(&w);
+        let created = SubmissionCreated {
+            submission_id: id,
+            agent: agent.clone(),
+            escrow_ref: BytesN::from_array(&e, &[1u8; 32]),
+            escrow_value: ESCROW,
+            bond: BOND,
+        }
+        .to_xdr(&e, &w.client.address);
+        let committed = ProgramCommitted {
+            submission_id: id,
+            image_id: image(&w, 0xab),
+        }
+        .to_xdr(&e, &w.client.address);
+
+        let created_at = events
+            .iter()
+            .position(|ev| *ev == created)
+            .expect("SubmissionCreated");
+        let committed_at: std::vec::Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, ev)| **ev == committed)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            committed_at,
+            std::vec![created_at + 1],
+            "exactly once, right after"
+        );
+    }
+
+    #[test]
+    fn no_image_id_stores_nothing_and_publishes_no_program_committed() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        let id = submit_with(&w, &agent, TaskType::Deterministic, None).unwrap();
+
+        assert_eq!(w.client.get_image_id(&id), None);
+        let committed_topic = ProgramCommitted {
+            submission_id: id,
+            image_id: image(&w, 0),
+        }
+        .to_xdr(&e, &w.client.address);
+        // Same topics as any ProgramCommitted for this id; none was published.
+        let topics = |ev: &soroban_sdk::xdr::ContractEvent| match &ev.body {
+            soroban_sdk::xdr::ContractEventBody::V0(v0) => v0.topics.clone(),
+        };
+        assert!(last_events(&w)
+            .iter()
+            .all(|ev| topics(ev) != topics(&committed_topic)));
+    }
+
+    #[test]
+    fn a_retrieval_submission_with_an_image_id_is_refused_before_the_bond_moves() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        assert_eq!(
+            submit_with(&w, &agent, TaskType::Retrieval, Some(image(&w, 0xab))),
+            Err(Error::ImageNotAllowedForTask)
+        );
+        assert_eq!(w.token.balance(&agent), ESCROW, "no bond taken");
+        assert_eq!(w.token.balance(&w.client.address), 0);
+        assert!(
+            w.client.get_submission(&1).is_none(),
+            "no submission recorded"
+        );
+
+        // Without an image ID, retrieval work is submitted as before.
+        let id = submit_with(&w, &agent, TaskType::Retrieval, None).unwrap();
+        assert_eq!(w.client.get_image_id(&id), None);
+        assert_eq!(w.token.balance(&agent), ESCROW - BOND);
+    }
+
+    #[test]
+    fn the_submission_record_is_the_same_with_or_without_an_image_id() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        fund(&w, &agent, ESCROW);
+
+        let with = submit_with(&w, &agent, TaskType::Deterministic, Some(registered(&w, 0xab))).unwrap();
+        let without = submit_with(&w, &agent, TaskType::Deterministic, None).unwrap();
+
+        let mut a = w.client.get_submission(&with).unwrap();
+        let b = w.client.get_submission(&without).unwrap();
+        a.id = b.id;
+        // SubmissionRecord has no PartialEq; its encoding compares every field.
+        assert_eq!(
+            a.to_xdr(&e),
+            b.to_xdr(&e),
+            "the image ID lives only under its own key"
+        );
+    }
+
+    #[test]
+    fn each_submission_keeps_its_own_image_id() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        fund(&w, &agent, ESCROW);
+
+        let first =
+            submit_with(&w, &agent, TaskType::Deterministic, Some(registered(&w, 0x01))).unwrap();
+        let second =
+            submit_with(&w, &agent, TaskType::Deterministic, Some(registered(&w, 0x02))).unwrap();
+
+        assert_eq!(w.client.get_image_id(&first), Some(image(&w, 0x01)));
+        assert_eq!(w.client.get_image_id(&second), Some(image(&w, 0x02)));
+        assert_eq!(w.client.get_image_id(&99), None);
+    }
+}
+
+// ── Reviewed task programs (#496) ───────────────────────────────────────────
+
+mod task_programs {
+    use super::program_commitment::{funded_agent, image, last_events, registered, submit_with};
+    use super::*;
+    use crate::events::{TaskProgramRegistered, TaskProgramRetired};
+    use soroban_sdk::{events::Event as _, symbol_short};
+
+    const ESCROW: i128 = 1000 * XLM;
+
+    #[test]
+    fn only_the_admin_can_register_or_retire_a_program() {
+        let e = Env::default();
+        let w = setup(&e);
+        let stranger = Address::generate(&e);
+
+        assert_eq!(
+            w.client
+                .try_register_task_program(&stranger, &image(&w, 1), &symbol_short!("guest")),
+            Err(Ok(Error::NotAdmin))
+        );
+        assert!(!w.client.is_task_program(&image(&w, 1)));
+
+        let id = registered(&w, 1);
+        assert_eq!(
+            w.client.try_retire_task_program(&stranger, &id),
+            Err(Ok(Error::NotAdmin))
+        );
+        assert!(w.client.is_task_program(&id));
+    }
+
+    #[test]
+    fn registering_publishes_task_program_registered_and_a_duplicate_is_refused() {
+        let e = Env::default();
+        let w = setup(&e);
+        let id = image(&w, 1);
+
+        w.client
+            .register_task_program(&w.admin, &id, &symbol_short!("valuation"));
+
+        // Read before any other call: events are those of the last invocation.
+        let event = TaskProgramRegistered {
+            image_id: id.clone(),
+            name: symbol_short!("valuation"),
+        }
+        .to_xdr(&e, &w.client.address);
+        assert_eq!(last_events(&w), std::vec![event]);
+        assert!(w.client.is_task_program(&id));
+
+        assert_eq!(
+            w.client
+                .try_register_task_program(&w.admin, &id, &symbol_short!("again")),
+            Err(Ok(Error::ImageAlreadyRegistered))
+        );
+    }
+
+    #[test]
+    fn retiring_publishes_task_program_retired_and_is_permanent() {
+        let e = Env::default();
+        let w = setup(&e);
+        let id = registered(&w, 1);
+
+        w.client.retire_task_program(&w.admin, &id);
+
+        let event = TaskProgramRetired {
+            image_id: id.clone(),
+        }
+        .to_xdr(&e, &w.client.address);
+        assert_eq!(last_events(&w), std::vec![event]);
+        assert!(!w.client.is_task_program(&id));
+
+        // Retired twice, or never registered: nothing active to retire.
+        assert_eq!(
+            w.client.try_retire_task_program(&w.admin, &id),
+            Err(Ok(Error::ImageNotRegistered))
+        );
+        assert_eq!(
+            w.client.try_retire_task_program(&w.admin, &image(&w, 9)),
+            Err(Ok(Error::ImageNotRegistered))
+        );
+        // And it cannot be registered back.
+        assert_eq!(
+            w.client
+                .try_register_task_program(&w.admin, &id, &symbol_short!("guest")),
+            Err(Ok(Error::ImageAlreadyRegistered))
+        );
+    }
+
+    #[test]
+    fn submit_refuses_an_unregistered_program_and_moves_nothing() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+
+        assert_eq!(
+            submit_with(&w, &agent, TaskType::Deterministic, Some(image(&w, 7))),
+            Err(Error::ImageNotRegistered)
+        );
+        assert_eq!(w.token.balance(&agent), ESCROW);
+        assert_eq!(w.token.balance(&w.client.address), 0);
+        assert!(w.client.get_submission(&1).is_none());
+    }
+
+    #[test]
+    fn submit_refuses_a_retired_program_and_moves_nothing() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        let id = registered(&w, 1);
+        w.client.retire_task_program(&w.admin, &id);
+
+        assert_eq!(
+            submit_with(&w, &agent, TaskType::Deterministic, Some(id)),
+            Err(Error::ImageNotRegistered)
+        );
+        assert_eq!(w.token.balance(&agent), ESCROW);
+        assert!(w.client.get_submission(&1).is_none());
+
+        // Submissions without a program are unaffected by the list.
+        assert!(submit_with(&w, &agent, TaskType::Deterministic, None).is_ok());
+    }
+
+    #[test]
+    fn retiring_a_program_leaves_existing_submissions_committed_to_it() {
+        let e = Env::default();
+        let w = setup(&e);
+        let agent = funded_agent(&w);
+        let id = registered(&w, 1);
+        let submission =
+            submit_with(&w, &agent, TaskType::Deterministic, Some(id.clone())).unwrap();
+
+        w.client.retire_task_program(&w.admin, &id);
+
+        assert_eq!(w.client.get_image_id(&submission), Some(id));
+        assert!(w.client.get_submission(&submission).is_some());
+    }
+
+    #[test]
+    #[ignore = "needs the proof-settlement path, which lands later in the v2 chain"]
+    fn a_dispute_on_a_retired_program_still_settles_by_proof() {
+        // TODO(#496): once v2 can settle a challenge by proof, submit with a
+        // registered program, challenge, retire the program, then settle by
+        // proof and assert the verdict. The proof path must read the
+        // submission's committed image_id (get_image_id), never the live list.
+    }
 }
 
 // ── The proof journal (#497) ─────────────────────────────────────────────────

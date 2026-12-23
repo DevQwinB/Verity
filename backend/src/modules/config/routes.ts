@@ -13,6 +13,8 @@ export async function configRoutes(app: FastifyInstance) {
       deployment: env.DEPLOYMENT_NAME,
       network_passphrase: env.NETWORK_PASSPHRASE,
       escrow_gate_contract_id: env.ESCROW_GATE_CONTRACT_ID,
+      escrow_gate_v2_contract_id: env.ESCROW_GATE_V2_CONTRACT_ID ?? null,
+      risc0_verifier_contract_id: env.RISC0_VERIFIER_CONTRACT_ID ?? null,
       public_api_url: `${env.PUBLIC_SCHEME}://${env.WEB_AUTH_DOMAIN}`,
       // What the dashboard formats amounts with. It reads "native" or an object
       // with a symbol and decimals, which this backend does not know for another
