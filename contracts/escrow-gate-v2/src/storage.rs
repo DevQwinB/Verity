@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, Env};
+use soroban_sdk::{contracttype, Address, BytesN, Env};
 use verity_common::{ChallengeRecord, ConfigRecord, ReexecutorInfo, SubmissionRecord};
 
 #[contracttype]
@@ -12,6 +12,9 @@ pub enum DataKey {
     /// sets it to the admin; only `set_treasury` changes it.
     Treasury,
     BondAsset,
+    /// The ZkVerifierRegistry v2 reads proof verifiers from (#499). Set once
+    /// by the constructor.
+    Registry,
     Config,
     NextSubmissionId,
     Submission(u64),
@@ -29,6 +32,18 @@ pub enum DataKey {
     /// The stake a vote was tallied with, fixed when it was cast.
     VoteWeight(u64, Address),
     RewardPaid(u64, Address),
+    /// The verifier contract the registry named for `risc0_g16` when a
+    /// provable submission was made (#499). Frozen there, so a later registry
+    /// change cannot decide that submission's dispute.
+    ProofVerifier(u64),
+    /// The RISC Zero `image_id` of the task program a submission committed
+    /// to (#495), kept apart from `SubmissionRecord` so the shared struct, and
+    /// every integrator that decodes it, stays as it is. Written once by
+    /// `submit` and never again.
+    ImageId(u64),
+    /// A reviewed task program new submissions may commit to (#496): `true`
+    /// while active, `false` once retired. Absent means never registered.
+    TaskProgram(BytesN<32>),
 }
 
 // Persistent entries are extended generously on every touch so a submission
@@ -85,6 +100,24 @@ pub fn set_bond_asset(e: &Env, asset: &Address) {
     e.storage().instance().set(&DataKey::BondAsset, asset);
 }
 
+pub fn get_registry(e: &Env) -> Option<Address> {
+    e.storage().instance().get(&DataKey::Registry)
+}
+
+pub fn set_registry(e: &Env, registry: &Address) {
+    e.storage().instance().set(&DataKey::Registry, registry);
+}
+
+pub fn get_proof_verifier(e: &Env, id: u64) -> Option<Address> {
+    e.storage().persistent().get(&DataKey::ProofVerifier(id))
+}
+
+pub fn set_proof_verifier(e: &Env, id: u64, verifier: &Address) {
+    let key = DataKey::ProofVerifier(id);
+    e.storage().persistent().set(&key, verifier);
+    extend(e, &key);
+}
+
 pub fn get_config(e: &Env) -> Option<ConfigRecord> {
     e.storage().instance().get(&DataKey::Config)
 }
@@ -115,10 +148,34 @@ pub fn set_submission(e: &Env, id: u64, s: &SubmissionRecord) {
     extend(e, &key);
 }
 
-pub fn get_attestation(e: &Env, submission_id: u64, reexecutor: &Address) -> Option<bool> {
+pub fn get_image_id(e: &Env, id: u64) -> Option<BytesN<32>> {
+    e.storage().persistent().get(&DataKey::ImageId(id))
+}
+
+pub fn set_image_id(e: &Env, id: u64, image_id: &BytesN<32>) {
+    let key = DataKey::ImageId(id);
+    e.storage().persistent().set(&key, image_id);
+    extend(e, &key);
+}
+
+/// `Some(true)` active, `Some(false)` retired, `None` never registered.
+pub fn get_task_program(e: &Env, image_id: &BytesN<32>) -> Option<bool> {
     e.storage()
         .persistent()
-        .get(&DataKey::ReplayAttestation(submission_id, reexecutor.clone()))
+        .get(&DataKey::TaskProgram(image_id.clone()))
+}
+
+pub fn set_task_program(e: &Env, image_id: &BytesN<32>, active: bool) {
+    let key = DataKey::TaskProgram(image_id.clone());
+    e.storage().persistent().set(&key, &active);
+    extend(e, &key);
+}
+
+pub fn get_attestation(e: &Env, submission_id: u64, reexecutor: &Address) -> Option<bool> {
+    e.storage().persistent().get(&DataKey::ReplayAttestation(
+        submission_id,
+        reexecutor.clone(),
+    ))
 }
 
 pub fn mark_attested(e: &Env, submission_id: u64, reexecutor: &Address, matched: bool) {
@@ -152,9 +209,10 @@ pub fn set_reexecutor(e: &Env, who: &Address, info: &ReexecutorInfo) {
 }
 
 pub fn is_released(e: &Env, submission_id: u64, reexecutor: &Address) -> bool {
-    e.storage()
-        .persistent()
-        .has(&DataKey::AttestationReleased(submission_id, reexecutor.clone()))
+    e.storage().persistent().has(&DataKey::AttestationReleased(
+        submission_id,
+        reexecutor.clone(),
+    ))
 }
 
 pub fn mark_released(e: &Env, submission_id: u64, reexecutor: &Address) {

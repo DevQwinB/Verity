@@ -27,9 +27,10 @@ const MAX_OUTPUT_BYTES = 1_000_000;
  * ReplayInfrastructureError and is retried rather than voted on. */
 const WALL_CLOCK_MS = 20_000;
 
-const ENGINE_VERSION: string = createRequire(import.meta.url)("quickjs-emscripten/package.json").version;
-const { wasmBinary: INSTRUMENTED_WASM_BINARY, sha256: INSTRUMENTED_WASM_SHA256 } =
-  loadInstrumentedQuickJSWasm();
+export const ENGINE_VERSION: string = createRequire(import.meta.url)("quickjs-emscripten/package.json").version;
+const instrumented = loadInstrumentedQuickJSWasm();
+const INSTRUMENTED_WASM_BINARY = instrumented.wasmBinary;
+export const INSTRUMENTED_WASM_SHA256 = instrumented.sha256;
 export const REPLAY_ENGINE =
   `quickjs-emscripten@${ENGINE_VERSION} (wasm sandbox, worker-isolated, fuel=${LIMITS.fuel}, wasm=sha256:${INSTRUMENTED_WASM_SHA256})`;
 
