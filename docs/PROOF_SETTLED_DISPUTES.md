@@ -41,7 +41,7 @@ response, stay optimistic (see [Trust assumptions and limits](#8-trust-assumptio
 | Journal decoder | `escrow_gate_v2::journal::{Journal, decode, digest}`, `JOURNAL_LEN = 68` | in review: #662 (#497) |
 | Journal spec | `prover/JOURNAL.md` | in review: #616 (#517) |
 | Test verifier | `MockRiscZeroVerifier`, `valid_seal` (tests only) | in review: #641 (#490) |
-| Settle by proof | `resolve_challenge_with_proof(submission_id, seal, journal) -> Result<Verdict, Error>` | **proposed** (#508) |
+| Settle by proof | `resolve_challenge_with_proof(submission_id, seal, journal) -> Result<Verdict, Error>` | in review: #680 (#508) |
 | Record the settling proof | event and storage for the proof that settled a challenge | **proposed** (#500) |
 | Case matrix | honest, wrong-output, wrong-input, wrong-program and garbage proofs | **proposed** (#501) |
 
@@ -107,7 +107,7 @@ whose agent committed a reviewed program.
    artifact in the RISC Zero zkVM and gets a Groth16 seal and the journal. The
    challenger wants this if the agent lied, and the agent wants it if it
    didn't. Nobody is paid to prove ([open question 4](#9-open-questions)).
-5. **Settle (proposed, #508).** Anyone calls
+5. **Settle (#508, in review in #680).** Anyone calls
    `resolve_challenge_with_proof(submission_id, seal, journal)`. The checks
    in [§3](#3-what-the-contract-checks-in-order) run. Then
    `resolution_method = ZkProof`, `ChallengeResolved` is published, and
@@ -127,7 +127,7 @@ whose agent committed a reviewed program.
 
 ## 3. What the contract checks, in order
 
-Proposed in #508. The cheap checks run first, and **nothing is written to
+Added by #680 (#508). The cheap checks run first, and **nothing is written to
 state until the verifier has accepted**:
 
 1. The submission exists (`SubmissionNotFound`), it has a challenge
@@ -212,6 +212,16 @@ Verity's deploy scripts must deploy a verifier (or find a maintained one) and
 register it. **This remains a blocker:** the interface must be re-checked
 against whichever contract is actually registered, with the command and
 output recorded here, before proof settlement is used on testnet.
+
+**The verifier has to match the prover's RISC Zero release.** A verifier takes
+only proofs made with the parameters it was built with, and the first 4 bytes of
+a seal (the selector) name them. Upstream's `parameters.json` at that commit has
+selector `73c457ba`. `prover/` pins `risc0-zkvm` 3.2.0, whose proofs carry
+`2f34b762`, with a different control root and verification key. **An unmodified
+upstream verifier therefore refuses every Verity proof** (`InvalidSelector`).
+The contract to register is upstream's code built with 3.2.0's parameters:
+`contracts/escrow-gate-v2/testdata/` has the parameters, the build script and the
+wasm, and `src/test/real_proof.rs` settles disputes with it.
 
 **Who controls it.** From the same source:
 

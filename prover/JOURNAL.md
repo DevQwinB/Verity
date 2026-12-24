@@ -17,6 +17,25 @@ it to learn which input was used and which output was produced. The code is
 
 `journal_sha256` is the sha256 of these 68 bytes.
 
+## Calling the verifier
+
+A real proof file has a `soroban` object with the arguments of
+`verify(seal, image_id, journal)` on
+[NethermindEth/stellar-risc0-verifier](https://github.com/NethermindEth/stellar-risc0-verifier),
+read at `e8ff6ea202db195352c0141ecc533ff649393fe4`:
+
+| Field | Bytes | Argument |
+| --- | --- | --- |
+| `verifier_selector` | 4 | the start of `seal`: which verifier parameters the proof was made for |
+| `seal` | 260 | `seal`: the selector, then the raw Groth16 seal |
+| `image_id` | 32 | `image_id` |
+| `journal_sha256` | 32 | `journal`: the digest, not the journal itself |
+
+`risc0-zkvm` 3.2.0 gives selector `2f34b762`, so the verifier must be built with
+3.2.0's parameters. EscrowGate v2's `real_proof` tests check all of this with the
+proofs in `prover/proofs/` and that verifier's wasm. No deployed verifier has been
+checked.
+
 ## No output
 
 `output_hash` is 32 zero bytes when the input yields no output:

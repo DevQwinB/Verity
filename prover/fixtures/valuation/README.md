@@ -15,7 +15,7 @@ genuine.
 | --- | --- |
 | `calm.json` | A calm market: 200 trades over the last 24 hours, priced within ±0.5% of the NAV |
 | `spike.json` | The same 200 trades, plus one trade at 100× the NAV for 1 unit, placed last in time |
-| `claims.json` | Per input, an `honest` claim (placeholder) and an `inflated` claim equal to the spike price |
+| `claims.json` | Per input, an `honest` claim (the proven output) and an `inflated` claim (the spike price) |
 | `generate.mjs` | Writes all three, or checks them with `--check` |
 
 `calm.json` and `spike.json` carry no "synthetic" field of their own: the
@@ -69,6 +69,7 @@ basis points are JSON numbers, as the schema has them.
 
 - `inflated.value` is the spike price, `1050000000`: what a feed that took the
   last trade would report.
-- `honest.value` and every `output_hash` are `null` placeholders. The valuation
-  and guest issues fill them with real outputs and hashes once the guest
-  exists. Computing them is not this fixture's job.
+- `honest` is the output proven in `prover/proofs`; the generator reads it from
+  `MANIFEST.json` there.
+- `inflated.output_hash` is the hash of that same output with `inflated.value` as
+  its `value`.
