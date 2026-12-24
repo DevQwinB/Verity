@@ -1,5 +1,6 @@
 //! The proof journal: the 68 public bytes the guest commits and EscrowGate v2
-//! decodes (issue #517). Raw bytes, no RISC Zero serde framing.
+//! decodes (issue #517). Raw bytes, no RISC Zero serde framing. Uses only `core`,
+//! and allocates nothing.
 //!
 //! | Offset | Length | Field         | Meaning                                |
 //! |--------|--------|---------------|----------------------------------------|
@@ -43,7 +44,7 @@ impl fmt::Display for JournalError {
     }
 }
 
-impl std::error::Error for JournalError {}
+impl core::error::Error for JournalError {}
 
 pub fn encode_journal(input_hash: [u8; 32], output_hash: [u8; 32]) -> [u8; JOURNAL_LEN] {
     let mut out = [0u8; JOURNAL_LEN];
