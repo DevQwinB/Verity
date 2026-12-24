@@ -18,6 +18,8 @@ soroban-sdk = { workspace = true, features = ["testutils"] }
 example-marketplace-escrow = { path = "../example-marketplace-escrow", features = ["testutils"] }
 # The real registry, so tests can change its entries after a submit (#499).
 zk-verifier-registry = { path = "../zk-verifier-registry", features = ["testutils"] }
+# Reads the prover's golden journal vectors (#497).
+serde_json = "1"
 
 [features]
 testutils = ["soroban-sdk/testutils"]

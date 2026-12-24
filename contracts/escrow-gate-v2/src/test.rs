@@ -998,6 +998,52 @@ mod journal {
         BytesN::from_array(e, &out)
     }
 
+    /// The guest and the contract cannot drift: these are the prover's own
+    /// golden vectors (`prover/core/tests/journal_vectors.json`, #517), which
+    /// the prover's `journal_vectors_match` checks against `encode_journal`.
+    #[test]
+    fn every_golden_vector_from_the_prover_decodes_to_its_fields_and_digest() {
+        let e = Env::default();
+        let file: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../prover/core/tests/journal_vectors.json"
+        ))
+        .unwrap();
+        let vectors = file.as_array().unwrap();
+        let zero = BytesN::from_array(&e, &[0u8; 32]);
+        let mut no_output = 0;
+        for v in vectors {
+            let field = |key: &str| v[key].as_str().unwrap();
+            let hex = field("journal");
+            let raw: std::vec::Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            let bytes = Bytes::from_slice(&e, &raw);
+            let output_hash = hex32(&e, field("output_hash"));
+            if output_hash == zero {
+                no_output += 1;
+            }
+
+            assert_eq!(
+                decode(&e, &bytes),
+                Ok(Journal {
+                    version: JOURNAL_VERSION,
+                    input_hash: hex32(&e, field("input_hash")),
+                    output_hash,
+                }),
+                "{hex}"
+            );
+            assert_eq!(
+                digest(&e, &bytes),
+                hex32(&e, field("journal_sha256")),
+                "{hex}"
+            );
+        }
+        // Both cases the prover fixes: a real output, and "no output".
+        assert!(vectors.len() >= 2);
+        assert_eq!(no_output, 1);
+    }
+
     #[test]
     fn a_version_1_journal_decodes_to_its_fields_and_digest() {
         let e = Env::default();
