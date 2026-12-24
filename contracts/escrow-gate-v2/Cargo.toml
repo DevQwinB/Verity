@@ -20,6 +20,7 @@ example-marketplace-escrow = { path = "../example-marketplace-escrow", features 
 zk-verifier-registry = { path = "../zk-verifier-registry", features = ["testutils"] }
 # Reads the committed proofs in prover/proofs (#510).
 serde_json = "1"
+proptest = "1"
 
 [features]
 testutils = ["soroban-sdk/testutils"]
