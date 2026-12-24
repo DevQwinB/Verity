@@ -6,6 +6,7 @@ members = [
     "escrow-gate-v2",
     "zk-verifier-registry",
     "example-marketplace-escrow",
+    "example-price-consumer",
 ]
 
 [workspace.dependencies]
