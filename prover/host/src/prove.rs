@@ -27,13 +27,38 @@ struct ProofFile {
     journal_sha256: String,
     input_hash: String,
     output_hash: String,
-    /// The raw Groth16 seal, not yet encoded for the Soroban verifier. Empty for
-    /// a dev-mode receipt, which proves nothing.
+    /// The raw Groth16 seal. Empty for a dev-mode receipt, which proves nothing.
     seal: String,
+    /// The Soroban verifier's arguments. Absent for a dev-mode receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    soroban: Option<SorobanArgs>,
     /// base64 of the bincode-serialised `risc0_zkvm::Receipt`.
     receipt: String,
     risc0_version: &'static str,
     timings_ms: Timings,
+}
+
+/// The arguments of `verify` on NethermindEth/stellar-risc0-verifier, read at
+/// e8ff6ea202db195352c0141ecc533ff649393fe4, as hex of the bytes it takes.
+#[derive(Serialize)]
+struct SorobanArgs {
+    verifier_selector: String,
+    /// `verifier_selector` followed by the raw Groth16 seal.
+    seal: String,
+    image_id: String,
+    journal_sha256: String,
+}
+
+/// The selector is the first 4 bytes of the digest of the verifier parameters
+/// the receipt was made for, so a verifier can refuse another release's proof.
+fn soroban_args(seal: &[u8], verifier_parameters: &[u8], journal: &[u8]) -> SorobanArgs {
+    let selector = hex::encode(&verifier_parameters[..4]);
+    SorobanArgs {
+        seal: format!("{selector}{}", hex::encode(seal)),
+        verifier_selector: selector,
+        image_id: crate::image_id(),
+        journal_sha256: hex::encode(sha256(journal)),
+    }
 }
 
 #[derive(Serialize)]
@@ -110,9 +135,16 @@ fn proof_file(
     );
     let decoded = decode_journal(journal)?;
 
-    let seal = match receipt.inner.groth16() {
-        Ok(groth16) => hex::encode(&groth16.seal),
-        Err(_) if dev_mode => String::new(),
+    let (seal, soroban) = match receipt.inner.groth16() {
+        Ok(groth16) => (
+            hex::encode(&groth16.seal),
+            Some(soroban_args(
+                &groth16.seal,
+                groth16.verifier_parameters.as_bytes(),
+                journal,
+            )),
+        ),
+        Err(_) if dev_mode => (String::new(), None),
         Err(e) => bail!("the prover did not return a Groth16 receipt: {e}"),
     };
 
@@ -125,6 +157,7 @@ fn proof_file(
         input_hash: hex::encode(decoded.input_hash),
         output_hash: hex::encode(decoded.output_hash),
         seal,
+        soroban,
         receipt: BASE64_STANDARD.encode(bincode::serialize(receipt)?),
         risc0_version: risc0_zkvm::VERSION,
         timings_ms,
@@ -219,6 +252,18 @@ mod tests {
         for on in ["1", "true", "TRUE", "yes", "on", "2", " "] {
             assert!(dev_mode_requested(Some(OsStr::new(on))), "{on:?}");
         }
+    }
+
+    /// `2f34b762` is also the selector of the verifier wasm in
+    /// contracts/escrow-gate-v2/testdata. A RISC Zero upgrade changes it, and
+    /// then that verifier and every committed proof have to be rebuilt.
+    #[test]
+    fn soroban_seal_starts_with_the_pinned_selector() {
+        use risc0_zkvm::{sha::Digestible, Groth16ReceiptVerifierParameters};
+        let parameters = Groth16ReceiptVerifierParameters::default().digest();
+        let args = soroban_args(&[0xab; 256], parameters.as_bytes(), b"journal");
+        assert_eq!(args.verifier_selector, "2f34b762");
+        assert_eq!(args.seal, format!("2f34b762{}", "ab".repeat(256)));
     }
 
     #[test]

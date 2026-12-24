@@ -13,6 +13,11 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+// The proven outputs. Their `output` is canonical JSON, so its keys are sorted.
+const PROVEN = JSON.parse(readFileSync(new URL("../../proofs/MANIFEST.json", import.meta.url), "utf8")).proofs;
 
 const DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -124,14 +129,20 @@ export function build(p = PARAMS) {
   }
   if (!calmTrades.every((t) => t.ts < spikeTrade.ts)) throw new Error("the spike must be last in time");
 
-  const claim = (inflated) => ({
-    honest: { value: null, output_hash: null },
-    inflated: { value: inflated, output_hash: null },
-  });
+  // The honest claim is the proven output. The inflated one is the same output
+  // with another `value`, hashed the same way.
+  const claim = (name, inflated) => {
+    const { output, output_hash } = PROVEN[name];
+    const honest = JSON.parse(output);
+    return {
+      honest: { value: honest.value, output_hash },
+      inflated: { value: inflated, output_hash: sha256(JSON.stringify({ ...honest, value: inflated })) },
+    };
+  };
   const claims = {
-    note: "SYNTHETIC. Placeholders: `value` and `output_hash` stay null until the guest computes them. The inflated claim is the spike price.",
-    calm: { input: "calm.json", ...claim(spikeTrade.price) },
-    spike: { input: "spike.json", ...claim(spikeTrade.price) },
+    note: "SYNTHETIC. The honest claim is the output proven in prover/proofs. The inflated claim is that output with the spike price as its value.",
+    calm: { input: "calm.json", ...claim("calm", spikeTrade.price) },
+    spike: { input: "spike.json", ...claim("spike", spikeTrade.price) },
   };
 
   const text = (v) => `${JSON.stringify(v, null, 2)}\n`;

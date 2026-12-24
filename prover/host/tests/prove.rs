@@ -46,22 +46,23 @@ fn proof_file(dev_mode: bool) -> Value {
     let proof: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
     let mut keys: Vec<_> = proof.as_object().unwrap().keys().collect();
     keys.sort();
-    assert_eq!(
-        keys,
-        [
-            "dev_mode",
-            "format",
-            "image_id",
-            "input_hash",
-            "journal",
-            "journal_sha256",
-            "output_hash",
-            "receipt",
-            "risc0_version",
-            "seal",
-            "timings_ms"
-        ]
-    );
+    let mut expected = vec![
+        "dev_mode",
+        "format",
+        "image_id",
+        "input_hash",
+        "journal",
+        "journal_sha256",
+        "output_hash",
+        "receipt",
+        "risc0_version",
+        "seal",
+    ];
+    if !dev_mode {
+        expected.push("soroban");
+    }
+    expected.push("timings_ms");
+    assert_eq!(keys, expected);
 
     let input = std::fs::read(CALM_MARKET).unwrap();
     let (journal, _) = evaluate(&input);

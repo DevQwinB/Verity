@@ -13,6 +13,12 @@ use zk_verifier_registry::{ZkVerifierRegistry, ZkVerifierRegistryClient};
 
 /// A stand-in RISC Zero verifier with the real interface (#490).
 pub(crate) mod mock_verifier;
+/// Settling a challenge with a proof (#508).
+mod proof_settlement;
+/// Every token is accounted for, whatever the order of votes and proofs (#515).
+mod proptest_lifecycle;
+/// The same, with the real verifier wasm and real proofs (#510).
+mod real_proof;
 
 const STROOP: i128 = 1;
 const XLM: i128 = 10_000_000 * STROOP;
