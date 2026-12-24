@@ -64,6 +64,24 @@ says nothing about why the agent submitted it.
 
 ## Image ID
 
-`verity-prover` prints the image ID as 64 hex characters: the eight `u32` words in
-order, each serialised little-endian. This has not yet been checked against the
-`image_id` argument of the on-chain verifier (issue #517).
+RISC Zero's image ID is a `Digest` of eight `u32` words. `verity-prover` prints it as
+64 hex characters: the words in order, **each serialised little-endian** (what
+`Digest::as_bytes` gives). Those 32 bytes, unchanged, are the `BytesN<32>` that the
+contract stores and passes on. For example, a first word of `0xd68dd7a6` is printed as
+`a6d78dd6`. Do not reverse the words or the whole digest.
+
+**Checked against** `RiscZeroVerifierInterface::verify` in
+[NethermindEth/stellar-risc0-verifier](https://github.com/NethermindEth/stellar-risc0-verifier)
+at `e8ff6ea202db195352c0141ecc533ff649393fe4` (`contracts/interface/src/lib.rs`):
+
+```rust
+fn verify(env: Env, seal: Bytes, image_id: BytesN<32>, journal: BytesN<32>)
+    -> Result<(), VerifierError>;
+```
+
+- `image_id` is hashed into the receipt claim as it is given (`ReceiptClaim::new` in
+  `types.rs`), with no byte swapping.
+- `journal` is `journal_sha256`, the digest, not the 68 bytes.
+- Real proofs of this guest, with the image ID in this byte order, were accepted by
+  that contract's wasm in the Soroban test host, and refused with one byte of it changed
+  (#680). No deployed verifier has been checked.

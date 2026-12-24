@@ -883,6 +883,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-price-consumer"
+version = "0.1.0"
+dependencies = [
+ "escrow-gate-v2",
+ "serde_json",
+ "soroban-sdk",
+ "verity-common",
+ "zk-verifier-registry",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

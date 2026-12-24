@@ -30,6 +30,19 @@ fn image_id_is_sixty_four_lowercase_hex_on_one_line() {
     );
 }
 
+/// The byte order in `prover/JOURNAL.md`: words in order, each little-endian. The
+/// on-chain verifier takes these bytes as they are, so any other order would make
+/// it refuse every proof.
+#[test]
+fn image_id_is_the_words_in_order_each_little_endian() {
+    let bytes: Vec<u8> = verity_prover_methods::VALUATION_ID
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let printed = String::from_utf8(prover(&["image-id"]).stdout).unwrap();
+    assert_eq!(printed.trim_end(), hex::encode(bytes));
+}
+
 #[test]
 fn image_id_is_deterministic() {
     assert_eq!(prover(&["image-id"]).stdout, prover(&["image-id"]).stdout);

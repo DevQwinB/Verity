@@ -83,7 +83,7 @@ http://localhost:3000 and the API on http://localhost:3001. The README's
 
 | Path | What |
 |---|---|
-| `contracts/` | Soroban contracts (`escrow-gate`, `zk-verifier-registry`, `example-marketplace-escrow`, shared `common`) |
+| `contracts/` | Soroban contracts (`escrow-gate`, `zk-verifier-registry`, `example-marketplace-escrow`, `example-price-consumer`, shared `common`) |
 | `backend/` | Fastify API, SEP-10 auth, chain indexer, keeper/scheduler |
 | `reexecutor-agent/` | Worker that replays assignments in a WASM sandbox and attests on-chain |
 | `frontend/` | Next.js dashboard (Freighter wallet) |

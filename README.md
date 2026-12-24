@@ -66,7 +66,7 @@ and `backend/src/chain/canonical.ts`.
 
 | Path | What |
 |---|---|
-| `contracts/` | Soroban contracts: `escrow-gate`, `zk-verifier-registry`, `example-marketplace-escrow` (reference escrow, deployed by `deploy_testnet.sh` for the smoke test; no real marketplace uses it), shared `common` types |
+| `contracts/` | Soroban contracts: `escrow-gate`, `zk-verifier-registry`, `example-marketplace-escrow` (reference escrow, deployed by `deploy_testnet.sh` for the smoke test; no real marketplace uses it), `example-price-consumer` (reference price feed, not deployed), shared `common` types |
 | `backend/` | Fastify API, SEP-10 auth, chain indexer, keeper/scheduler |
 | `packages/sdk/` | `@verity/sdk`, the TypeScript library for integrators ([TypeScript SDK](#typescript-sdk)) |
 | `reexecutor-agent/` | Worker that replays assignments and attests on-chain with its own key |
@@ -525,6 +525,26 @@ the trustline exists. The same holds for the poster on a refund.
 The example accepts any token contract. A marketplace that promises payment in a
 particular asset should check `token` against the assets it supports, and a payee
 should check it before taking the work.
+
+### Using a verified valuation
+
+`example-price-consumer` is the reference for a contract that uses a verified
+value, here a toy lending pool's price of a collateral asset. No script deploys
+it. It is deployed with an EscrowGate v2 address and the image ID of the
+reviewed valuation program. Anyone can call `post_price(submission_id, output)`,
+and it stores the price only if the submission is finalized as `Verified`, named
+that program, and claimed exactly the SHA-256 of `output`. So an inflated claim
+that was challenged and slashed can never be posted. With `require_checked` it
+also refuses a `WindowElapsed` verdict, which nobody checked. A price's `as_of`
+is when its submission was made, by the ledger clock, not the age of the trade
+data, and an older one never replaces a newer one.
+
+**What is proven.** A proof covers the calculation: this program, run on the
+committed input, gives this output. It does not cover whether the trades and the
+NAV in that input are genuine, and nothing in the example checks them. The story
+is an illustrative reconstruction of the February 2026 YieldBlox
+price-manipulation loss, not a claim that Verity would have stopped that attack,
+which hit an oracle rather than a paid agent.
 
 ## TypeScript SDK
 
