@@ -860,6 +860,7 @@ name = "escrow-gate-v2"
 version = "0.1.0"
 dependencies = [
  "example-marketplace-escrow",
+ "proptest",
  "serde_json",
  "soroban-sdk",
  "verity-common",
