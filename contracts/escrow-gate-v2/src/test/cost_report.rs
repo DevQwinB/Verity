@@ -28,9 +28,10 @@
 //!
 //! # What the test does not meter
 //!
-//! EscrowGate v2 and the token run natively here, so their wasm costs nothing.
+//! EscrowGate v2 runs natively here, so running its wasm costs nothing. On
+//! testnet it is charged, which is part of why the difference is larger there.
 //! The verifier runs as wasm, but parsing it is not charged. Signatures are
-//! mocked. Testnet runs all of them as wasm, so its difference is larger.
+//! mocked.
 
 use super::proof_settlement::dispute;
 use super::real_proof::{claimed_output, load, PROOFS, VERIFIER_WASM};
