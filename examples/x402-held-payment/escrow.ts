@@ -39,6 +39,8 @@ export async function escrowClient(contractId: string, signer: Keypair) {
           // What the submission must declare, in USDC's units.
           escrow_value: args.amount,
           input_hash: Buffer.from(args.inputHash, "hex"),
+          // No task program: this example's gate is EscrowGate v1.
+          image_id: undefined,
           deadline: BigInt(args.deadline),
         })
       );

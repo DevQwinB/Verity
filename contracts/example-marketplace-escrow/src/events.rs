@@ -18,6 +18,8 @@ pub struct EscrowCreated {
     pub escrow_value: i128,
     /// The input the escrow pins, or `None` when it accepts any.
     pub input_hash: Option<BytesN<32>>,
+    /// The task program the escrow pins, or `None` when it accepts any work.
+    pub image_id: Option<BytesN<32>>,
 }
 
 /// The poster reclaimed an escrow that reached its deadline and grace period

@@ -485,7 +485,7 @@ Each escrow names its own SEP-41 token, so a bounty can be held in USDC while Es
 keeps taking bonds in its own asset:
 
 1. The poster calls
-   `create_escrow(poster, payee, token, amount, escrow_value, input_hash, deadline)`.
+   `create_escrow(poster, payee, token, amount, escrow_value, input_hash, image_id, deadline)`.
    `token` and `amount` are the payment: for 250 USDC, the USDC asset contract
    and `2_500_000_000` (a classic asset has seven decimals). `escrow_value` is
    not a payment. It is the value the payee must declare to EscrowGate for this
@@ -496,6 +496,12 @@ keeps taking bonds in its own asset:
    records for the input the work must be done on, it pins that input: `release()` refuses a submission whose
    `input_hash` differs (`EscrowInputMismatch`), even one that verified.
    `None` accepts any input, for a poster who does not know it in advance.
+   `image_id` is optional too, and needs an EscrowGate v2 gate. It pins the task
+   program: `release()` refuses a submission that committed another RISC Zero
+   `image_id`, or none (`EscrowImageMismatch`). The payout does not wait for a
+   proof. The pin means that if the work is challenged, a proof of that program
+   can settle it. Leave it `None` on a v1 gate, where a pinned escrow can only
+   be refunded.
 2. The payee reads the escrow with `get_escrow(escrow_id)` and submits to
    EscrowGate with the escrow's `escrow_value`, and with `escrow_ref` set to
    what the marketplace's read-only `escrow_ref(escrow_id)` returns: 32 bytes,
@@ -507,7 +513,8 @@ keeps taking bonds in its own asset:
    is committed as its SHA-256, which `release()` will not match.
 3. Once there is a verdict, anyone calls `release(escrow_id, submission_id)`.
    It refuses a submission by another agent, for another escrow, declaring
-   another `escrow_value`, or on another input than a pinned one. `verified` pays the `amount` of `token` to the payee;
+   another `escrow_value`, on another input than a pinned one, or by another
+   program than a pinned one. `verified` pays the `amount` of `token` to the payee;
    `slashed` and `expired_unverified` return it to the poster.
 
 `deadline` is a ledger timestamp and must be in the future. `release()` keeps
