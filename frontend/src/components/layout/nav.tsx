@@ -14,6 +14,7 @@ import { LiveStatus } from "../live-status";
 import { ExternalLink } from "@/components/ui/external-link";
 
 const LINKS = [
+  { href: "/proof", label: "Proof demo" },
   { href: "/submissions", label: "Submissions" },
   { href: "/reexecutors", label: "Re-executors" },
   { href: "/challenges", label: "Challenges" },

@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "bash scripts/dev.sh",
     "smoke": "bash scripts/smoke.sh",
+    "demo:proof": "pnpm --filter @verity/example-proof-settled-dispute start",
     "db:migrate": "pnpm --filter @verity/db migrate",
     "test:contracts": "cd contracts && cargo test",
     "build": "pnpm -r --if-present run build",

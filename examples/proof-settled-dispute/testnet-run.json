@@ -1,0 +1,94 @@
+{
+  "network": "testnet",
+  "at": "2026-12-24T21:57:11.859Z",
+  "escrow_gate_v2": "CCAMMACTWSRI46N5H6CKPMTRDXEKDBBTKSUEDICDEQQTP5OUE3VSJCLN",
+  "verifier": "CDNNYMQI366KG7R2DXH3YDLTRGFWS4ELSFQRMBG52L3M7XOCWX4OQMNA",
+  "steps": [
+    {
+      "title": "buyer locks the pay for one valuation",
+      "ok": true,
+      "detail": "100 XLM",
+      "hash": "5db8c292c4d6ffda9ff4342a500b54ab2fed3ca3a733893a844ccf22d9e17702",
+      "value": "2"
+    },
+    {
+      "title": "the cheating agent claims the asset is worth $105.00",
+      "ok": true,
+      "detail": "with a 5 XLM deposit",
+      "hash": "eeefde01ea089a1904503954d714be800867db326308dbae7e8e7de67313a84f",
+      "value": "2"
+    },
+    {
+      "title": "a challenger disputes it",
+      "ok": true,
+      "detail": "with a 5 XLM deposit",
+      "hash": "f347d460e898b39492dc24237a1652b1de437d6cbf5085f3b685679f48a167e0",
+      "value": null
+    },
+    {
+      "title": "a proof with one bit changed is refused",
+      "ok": true,
+      "detail": "ProofRejected (#52)",
+      "failedHash": "a7669dc2966dfbd072350fee5791dca731db99490dcfa2a2d6f05c90aafc3a68"
+    },
+    {
+      "title": "a real proof about other data is refused",
+      "ok": true,
+      "detail": "JournalInputMismatch (#75)",
+      "failedHash": "3d05bcf78623104a65f8fce850afd7c59a4be0754e6f7234ca05314c829dd597"
+    },
+    {
+      "title": "the proof shows the real answer is $1.05",
+      "ok": true,
+      "detail": "Slashed by ZkProof: the cheater's 5 XLM deposit is gone, 1 XLM of it to the challenger and 4 XLM to the treasury",
+      "hash": "0f5d0e2cbba2a1f40e479162ca994e7489a8bb593ee1d939bf00326ef0372dc9",
+      "value": [
+        "Slashed"
+      ]
+    },
+    {
+      "title": "the buyer gets the pay back",
+      "ok": true,
+      "detail": "100 XLM",
+      "hash": "2a9bc4a5252cefa64e408ea17c2def83d353acd386598a34792dc47c4e6a7ba7",
+      "value": null
+    },
+    {
+      "title": "buyer locks the pay for one valuation",
+      "ok": true,
+      "detail": "100 XLM",
+      "hash": "3f6ad127ac344618698e801c6aa1fa7066d5281eb60e338dbe4a7b1bd926017b",
+      "value": "3"
+    },
+    {
+      "title": "an honest agent claims the asset is worth $1.05",
+      "ok": true,
+      "detail": "with a 5 XLM deposit",
+      "hash": "c6191afbba69fdee87bbece807a7f36c71ce37ea12b89fc1e7d2e6a562e0e405",
+      "value": "3"
+    },
+    {
+      "title": "a challenger disputes it",
+      "ok": true,
+      "detail": "with a 5 XLM deposit",
+      "hash": "6044c5589a8e7fe3865b4732db68011175debf15051b3d90339c2b3cd9e90d6a",
+      "value": null
+    },
+    {
+      "title": "the same proof clears the honest agent",
+      "ok": true,
+      "detail": "Verified by ZkProof: it gets 10 XLM, its deposit plus the challenger's",
+      "hash": "77050c59655c3edb545498a42924fb8973ac4572013b390d98005086ce24936f",
+      "value": [
+        "Verified"
+      ]
+    },
+    {
+      "title": "the honest agent is paid",
+      "ok": true,
+      "detail": "100 XLM",
+      "hash": "c73bc51bf8f0a69d2493179cc08972598c9a60c87e41ba15c0ae7c4a9174da6b",
+      "value": null
+    }
+  ]
+}

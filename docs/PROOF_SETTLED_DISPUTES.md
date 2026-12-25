@@ -1,10 +1,10 @@
 # Proof-settled disputes (EscrowGate v2)
 
-**Status: design, partly in review.** Nothing in this document is merged yet.
-Every interface is marked either **in review** (with the pull request that
-adds it) or **proposed** (no pull request yet). Update the marks as pull
-requests land; a name in this document must match the merged code or say
-"proposed".
+**Status: built and running on testnet, not audited.** Every interface is marked
+either **merged** or **proposed** (no pull request yet). The testnet contracts
+are in [`deployments/testnet-v2.json`](../deployments/testnet-v2.json), and
+[`examples/proof-settled-dispute`](../examples/proof-settled-dispute/README.md)
+runs disputes on them. The dashboard and the API still use v1.
 
 ## Summary
 
@@ -32,16 +32,16 @@ response, stay optimistic (see [Trust assumptions and limits](#8-trust-assumptio
 
 | Piece | Name | Status |
 |---|---|---|
-| The v2 contract | `contracts/escrow-gate-v2`, a copy of v1 | in review: #650 (#494) |
-| Error codes | `ImageNotRegistered` (70) … `ImageAlreadyRegistered` (76); `VerifierNotRegistered` (50) and `ProofRejected` (52) are reused | in review: #654 (#489) |
-| Commit the program at submit | `submit(…, image_id: Option<BytesN<32>>)`, `get_image_id(id)`, event `ProgramCommitted` | in review: #642 (#495) |
-| Allow-list of task programs | `register_task_program`, `retire_task_program`, `is_task_program`, events `TaskProgramRegistered` / `TaskProgramRetired` | in review: #643 (#496) |
-| Verifier address on the registry | `ZkVerifierRegistry::get_verifier(proof_system) -> Option<Address>` | in review: #657 (#484) |
-| Freeze the verifier at submit | `__constructor(…, registry)`, `get_registry()`, `get_proof_verifier(id)` | in review: #645 (#499) |
-| Journal decoder | `escrow_gate_v2::journal::{Journal, decode, digest}`, `JOURNAL_LEN = 68` | in review: #662 (#497) |
-| Journal spec | `prover/JOURNAL.md` | in review: #616 (#517) |
-| Test verifier | `MockRiscZeroVerifier`, `valid_seal` (tests only) | in review: #641 (#490) |
-| Settle by proof | `resolve_challenge_with_proof(submission_id, seal, journal) -> Result<Verdict, Error>` | in review: #680 (#508) |
+| The v2 contract | `contracts/escrow-gate-v2`, a copy of v1 | merged: #650 (#494) |
+| Error codes | `ImageNotRegistered` (70) … `ImageAlreadyRegistered` (76); `VerifierNotRegistered` (50) and `ProofRejected` (52) are reused | merged: #654 (#489) |
+| Commit the program at submit | `submit(…, image_id: Option<BytesN<32>>)`, `get_image_id(id)`, event `ProgramCommitted` | merged: #642 (#495) |
+| Allow-list of task programs | `register_task_program`, `retire_task_program`, `is_task_program`, events `TaskProgramRegistered` / `TaskProgramRetired` | merged: #643 (#496) |
+| Verifier address on the registry | `ZkVerifierRegistry::get_verifier(proof_system) -> Option<Address>` | merged: #657 (#484) |
+| Freeze the verifier at submit | `__constructor(…, registry)`, `get_registry()`, `get_proof_verifier(id)` | merged: #645 (#499) |
+| Journal decoder | `escrow_gate_v2::journal::{Journal, decode, digest}`, `JOURNAL_LEN = 68` | merged: #662 (#497) |
+| Journal spec | `prover/JOURNAL.md` | merged: #616 (#517) |
+| Test verifier | `MockRiscZeroVerifier`, `valid_seal` (tests only) | merged: #641 (#490) |
+| Settle by proof | `resolve_challenge_with_proof(submission_id, seal, journal) -> Result<Verdict, Error>` | merged: #680 (#508) |
 | Record the settling proof | event and storage for the proof that settled a challenge | **proposed** (#500) |
 | Case matrix | honest, wrong-output, wrong-input, wrong-program and garbage proofs | **proposed** (#501) |
 
@@ -107,7 +107,7 @@ whose agent committed a reviewed program.
    artifact in the RISC Zero zkVM and gets a Groth16 seal and the journal. The
    challenger wants this if the agent lied, and the agent wants it if it
    didn't. Nobody is paid to prove ([open question 4](#9-open-questions)).
-5. **Settle (#508, in review in #680).** Anyone calls
+5. **Settle (#508, merged in #680).** Anyone calls
    `resolve_challenge_with_proof(submission_id, seal, journal)`. The checks
    in [§3](#3-what-the-contract-checks-in-order) run. Then
    `resolution_method = ZkProof`, `ChallengeResolved` is published, and
@@ -152,7 +152,7 @@ is harmless, because it proves the same output.
 ## 4. Journal layout
 
 The guest commits exactly 68 bytes with `env::commit_slice`. The spec is
-`prover/JOURNAL.md` (#517, in review in #616), and the decoder in #662 follows
+`prover/JOURNAL.md` (#517, merged in #616), and the decoder in #662 follows
 it:
 
 | Offset | Length | Field | Meaning |
@@ -209,9 +209,20 @@ The repo's `deployment.toml` lists no testnet or mainnet router either.
 Because of this, **v2 hard-codes no verifier ID**. It reads whatever is
 registered as `risc0_g16` in `ZkVerifierRegistry` at submit (#499), and
 Verity's deploy scripts must deploy a verifier (or find a maintained one) and
-register it. **This remains a blocker:** the interface must be re-checked
-against whichever contract is actually registered, with the command and
-output recorded here, before proof settlement is used on testnet.
+register it. On testnet
+`examples/proof-settled-dispute/deploy.ts` does this with a verifier built from
+the pinned revision ([how](../contracts/escrow-gate-v2/testdata/README.md)). Its live
+interface, checked on 2026-12-24, has the `verify` that v2 calls:
+
+```console
+$ stellar contract info interface --network testnet --contract-id CDNNYMQI366KG7R2DXH3YDLTRGFWS4ELSFQRMBG52L3M7XOCWX4OQMNA
+    fn verify(
+        env: soroban_sdk::Env,
+        seal: soroban_sdk::Bytes,
+        image_id: soroban_sdk::BytesN<32>,
+        journal: soroban_sdk::BytesN<32>,
+    ) -> Result<(), VerifierError>;
+```
 
 **The verifier has to match the prover's RISC Zero release.** A verifier takes
 only proofs made with the parameters it was built with, and the first 4 bytes of
@@ -371,8 +382,8 @@ Soroban verifier today. It's a candidate for proving `Retrieval` inputs later
 2. **Which verifier address to register** as `risc0_g16`: a bare
    `Groth16Verifier`, its `EmergencyStop` wrapper, or the router
    ([§5](#5-verifier)). The router would undo the freeze at submit.
-3. **Where the verifier comes from.** No maintained testnet deployment was
-   found. Verity's deploy scripts deploying one is the likely answer.
+3. **Where the verifier comes from on mainnet.** No maintained deployment was
+   found. On testnet Verity runs its own.
 4. **Paying the prover.** Nothing pays for a proof today. Should part of the
    losing bond go to whoever submits the settling proof?
 5. **The full fee**, measured by simulation against a deployed verifier, and
