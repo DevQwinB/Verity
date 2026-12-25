@@ -17,6 +17,8 @@ pub(super) struct Dispute<'a> {
     pub id: u64,
     pub agent: Address,
     pub challenger: Address,
+    /// Named with every proof `settle` sends.
+    pub prover: Address,
 }
 
 /// Submits `claim` on `input` with `verifier` frozen for it, and challenges it.
@@ -27,7 +29,18 @@ pub(super) fn dispute<'a>(
     input: [u8; 32],
     claim: [u8; 32],
 ) -> Dispute<'a> {
-    let w = setup(e);
+    dispute_in(setup(e), verifier, image_id, input, claim)
+}
+
+/// The same, on a gate the test set up itself.
+pub(super) fn dispute_in<'a>(
+    w: World<'a>,
+    verifier: &Address,
+    image_id: Option<[u8; 32]>,
+    input: [u8; 32],
+    claim: [u8; 32],
+) -> Dispute<'a> {
+    let e = &w.e.clone();
     w.registry.deregister_verifier(&w.admin, &RISC0_GROTH16);
     w.registry
         .register_verifier(&w.admin, &RISC0_GROTH16, verifier);
@@ -55,6 +68,7 @@ pub(super) fn dispute<'a>(
         id,
         agent,
         challenger,
+        prover: Address::generate(e),
     }
 }
 
@@ -63,7 +77,7 @@ impl Dispute<'_> {
         match self
             .w
             .client
-            .try_resolve_challenge_with_proof(&self.id, seal, journal)
+            .try_resolve_challenge_with_proof(&self.id, seal, journal, &self.prover)
         {
             Ok(Ok(verdict)) => Ok(verdict),
             Err(Ok(err)) => Err(err),
@@ -129,7 +143,7 @@ fn mock_dispute(e: &Env) -> Dispute<'_> {
 }
 
 /// A version-1 journal and the mock's seal for it.
-fn proof(e: &Env, input: [u8; 32], output: [u8; 32]) -> (Bytes, Bytes) {
+pub(super) fn proof(e: &Env, input: [u8; 32], output: [u8; 32]) -> (Bytes, Bytes) {
     let mut journal = Bytes::from_array(e, &1u32.to_be_bytes());
     journal.extend_from_array(&input);
     journal.extend_from_array(&output);
@@ -214,7 +228,7 @@ fn a_submission_without_a_program_or_a_challenge_is_refused() {
     ] {
         assert_eq!(
             d.w.client
-                .try_resolve_challenge_with_proof(&id, &seal, &journal),
+                .try_resolve_challenge_with_proof(&id, &seal, &journal, &d.prover),
             Err(Ok(err))
         );
     }
