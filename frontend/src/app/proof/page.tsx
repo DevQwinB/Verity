@@ -13,6 +13,12 @@ export const metadata: Metadata = {
 
 // The recorded run tells two stories in order: steps 1 to 7, then 8 to 12.
 const CHEAT_STEPS = 7;
+const RECORDED_ON = new Date(run.at).toLocaleDateString("en-GB", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
 const STORIES = [
   {
     title: "The agent that lied",
@@ -49,6 +55,9 @@ export default function ProofPage() {
           Two agents are paid to value the same asset. The right answer is $1.05. Each is disputed, and a
           contract on Stellar testnet checks a mathematical proof of the answer. Nobody votes and nobody
           decides.
+        </p>
+        <p className="mt-3 max-w-[62ch] text-sm leading-relaxed text-text-tertiary">
+          This is a recorded run from {RECORDED_ON}. Every step links to its transaction.
         </p>
       </section>
 
