@@ -7,9 +7,9 @@ use soroban_sdk::{symbol_short, Bytes};
 
 const ESCROW: i128 = 1000 * XLM;
 const AGENT_BOND: i128 = 50 * XLM;
-const CHALLENGE_BOND: i128 = 50 * XLM;
-const INPUT: [u8; 32] = [2u8; 32];
-const CLAIM: [u8; 32] = [3u8; 32];
+pub(super) const CHALLENGE_BOND: i128 = 50 * XLM;
+pub(super) const INPUT: [u8; 32] = [2u8; 32];
+pub(super) const CLAIM: [u8; 32] = [3u8; 32];
 
 /// A challenged submission, and everyone whose balance a settlement moves.
 pub(super) struct Dispute<'a> {
@@ -21,6 +21,20 @@ pub(super) struct Dispute<'a> {
 
 /// Submits `claim` on `input` with `verifier` frozen for it, and challenges it.
 pub(super) fn dispute<'a>(
+    e: &'a Env,
+    verifier: &Address,
+    image_id: Option<[u8; 32]>,
+    input: [u8; 32],
+    claim: [u8; 32],
+) -> Dispute<'a> {
+    let d = unchallenged(e, verifier, image_id, input, claim);
+    d.w.client
+        .open_challenge(&d.challenger, &d.id, &CHALLENGE_BOND);
+    d
+}
+
+/// The same, with the challenger funded but the challenge not opened yet.
+pub(super) fn unchallenged<'a>(
     e: &'a Env,
     verifier: &Address,
     image_id: Option<[u8; 32]>,
@@ -49,7 +63,6 @@ pub(super) fn dispute<'a>(
         &AGENT_BOND,
         &image_id,
     );
-    w.client.open_challenge(&challenger, &id, &CHALLENGE_BOND);
     Dispute {
         w,
         id,
@@ -71,7 +84,7 @@ impl Dispute<'_> {
         }
     }
 
-    fn balances(&self) -> [i128; 4] {
+    pub fn balances(&self) -> [i128; 4] {
         let treasury = self.w.client.get_treasury().unwrap();
         [
             &self.agent,
@@ -121,7 +134,7 @@ impl Dispute<'_> {
     }
 }
 
-const IMAGE: [u8; 32] = [7u8; 32];
+pub(super) const IMAGE: [u8; 32] = [7u8; 32];
 
 fn mock_dispute(e: &Env) -> Dispute<'_> {
     let verifier = e.register(MockRiscZeroVerifier, ());
@@ -129,7 +142,7 @@ fn mock_dispute(e: &Env) -> Dispute<'_> {
 }
 
 /// A version-1 journal and the mock's seal for it.
-fn proof(e: &Env, input: [u8; 32], output: [u8; 32]) -> (Bytes, Bytes) {
+pub(super) fn proof(e: &Env, input: [u8; 32], output: [u8; 32]) -> (Bytes, Bytes) {
     let mut journal = Bytes::from_array(e, &1u32.to_be_bytes());
     journal.extend_from_array(&input);
     journal.extend_from_array(&output);
