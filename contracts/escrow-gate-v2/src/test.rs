@@ -428,6 +428,7 @@ fn example_marketplace_releases_a_verified_escrow_against_v2() {
         &(1000 * XLM),
         &(1000 * XLM),
         &None,
+        &None,
         &(e.ledger().timestamp() + 86_400),
     );
     let submission_id = w.client.submit(

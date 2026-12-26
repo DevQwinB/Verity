@@ -878,8 +878,10 @@ name = "example-marketplace-escrow"
 version = "0.1.0"
 dependencies = [
  "escrow-gate",
+ "escrow-gate-v2",
  "soroban-sdk",
  "verity-common",
+ "zk-verifier-registry",
 ]
 
 [[package]]

@@ -126,6 +126,9 @@ pub enum Error {
     /// The escrow pins an input (`input_hash` on `EscrowRecord`), and the
     /// submission was made on a different one.
     EscrowInputMismatch = 61,
+    /// The escrow pins a task program (`image_id` on `EscrowRecord`), and the
+    /// submission committed another one, or none.
+    EscrowImageMismatch = 62,
 
     // Proof-settled disputes (EscrowGate v2). VerifierNotRegistered (50) and
     // ProofRejected (52) above are reused as they are.
