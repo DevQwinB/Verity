@@ -11,6 +11,8 @@ use soroban_sdk::{
 use verity_common::{ConfigRecord, Error, Resolution, ResolutionMethod, TaskType, Verdict};
 use zk_verifier_registry::{ZkVerifierRegistry, ZkVerifierRegistryClient};
 
+/// Opening and proving a challenge in one call (#507).
+mod challenge_with_proof;
 /// A stand-in RISC Zero verifier with the real interface (#490).
 pub(crate) mod mock_verifier;
 /// Settling a challenge with a proof (#508).
