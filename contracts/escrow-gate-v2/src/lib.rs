@@ -30,7 +30,7 @@ pub const RISC0_GROTH16: soroban_sdk::Symbol = soroban_sdk::symbol_short!("risc0
 
 use events::{
     AdminChanged, AdminProposed, AttestationLockReleased, BondSettled, ChallengeExpired,
-    ChallengeOpened, ChallengeResolved, ConfigUpdated, Finalized, ProgramCommitted,
+    ChallengeOpened, ChallengeResolved, ConfigUpdated, Finalized, ProgramCommitted, ProverRewarded,
     ReexecutorApprovalChanged, ReexecutorRegistered, ReexecutorStakeWithdrawn, ReplayAttested,
     Slashed, SubmissionCreated, TaskProgramRegistered, TaskProgramRetired, TreasuryChanged,
     VoterRewarded,
@@ -108,6 +108,19 @@ fn validate_config(cfg: &ConfigRecord) -> Result<(), Error> {
     Ok(())
 }
 
+/// The challenger's share and the prover's come out of the same forfeited bond,
+/// so together they cannot be more than all of it (#503). The voters' share is
+/// not counted: it is only taken when a consensus settles, and the prover's
+/// only when a proof does. u64, as in validate_config.
+fn validate_prover_reward(cfg: &ConfigRecord, prover_reward_bps: u32) -> Result<(), Error> {
+    if cfg.slash_split_challenger_bps as u64 + prover_reward_bps as u64
+        > ConfigRecord::MAX_BPS as u64
+    {
+        return Err(Error::InvalidConfig);
+    }
+    Ok(())
+}
+
 /// Supermajority check on already-tallied bonded vote weight. Returns the
 /// implied terminal verdict once BOTH a minimum voter count and a bonded
 /// supermajority in one direction are reached; None while the outcome is
@@ -162,6 +175,29 @@ fn set_aside_reward(e: &Env, sub: &SubmissionRecord, forfeited: i128) -> Result<
         .ok_or(Error::Overflow)?;
     storage::set_reward_pool(e, sub.id, pool);
     Ok(share)
+}
+
+/// The prover's share of a bond that was just forfeited (#503), at the rate the
+/// submission copied at submit(). Zero unless a proof set the verdict.
+///
+/// Naming the gate itself earns nothing: the share would stay here with no
+/// owner, so it goes where the rest of the bond does.
+fn prover_share(
+    e: &Env,
+    sub: &SubmissionRecord,
+    forfeited: i128,
+    prover: Option<&Address>,
+) -> Result<i128, Error> {
+    match prover {
+        Some(prover)
+            if sub.resolution_method == ResolutionMethod::ZkProof
+                && *prover != e.current_contract_address() =>
+        {
+            let bps = storage::get_prover_reward_bps(e, sub.id).unwrap_or(0);
+            checked_bps(forfeited, bps)
+        }
+        _ => Ok(0),
+    }
 }
 
 /// Pays `reexecutor` whatever it is owed from the submission's reward pool
@@ -226,6 +262,9 @@ fn pay_voter_reward(
 /// was opened) the challenger's bond have been paid out, less the share of a
 /// forfeited bond that a consensus verdict sets aside for the winning voters.
 ///
+/// When a proof set the verdict, `prover` is paid its share of the forfeited
+/// bond first, and the rest is split as below (#503).
+///
 /// - Verified: the agent's bond is returned. A challenger who disputed it
 ///   and lost forfeits their bond to the agent they wrongly accused — that
 ///   forfeit is what makes a frivolous challenge cost something.
@@ -237,8 +276,12 @@ fn pay_voter_reward(
 ///   had reported a mismatch — so nobody was proven wrong and every bond
 ///   goes back to its owner.
 ///
-/// Returns (to_agent, to_challenger, to_treasury).
-fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(i128, i128, i128), Error> {
+/// Returns (to_agent, to_challenger, to_treasury, to_prover).
+fn settle(
+    e: &Env,
+    sub: &SubmissionRecord,
+    prover: Option<&Address>,
+) -> Result<(i128, i128, i128, i128), Error> {
     let bond_asset = storage::get_bond_asset(e).ok_or(Error::NotInitialized)?;
     let token = soroban_sdk::token::TokenClient::new(e, &bond_asset);
     let contract_address = e.current_contract_address();
@@ -246,6 +289,7 @@ fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(i128, i128, i128), Error> 
     let mut to_agent = 0i128;
     let mut to_challenger = 0i128;
     let mut to_treasury = 0i128;
+    let mut to_prover = 0i128;
     let pay = |to: &Address, amount: i128| {
         if amount > 0 {
             token.transfer(&contract_address, to.clone(), &amount);
@@ -254,10 +298,13 @@ fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(i128, i128, i128), Error> 
     match sub.verdict {
         Verdict::Verified => {
             let forfeited = challenge.as_ref().map(|c| c.bond).unwrap_or(0);
+            to_prover = prover_share(e, sub, forfeited, prover)?;
             let reward = set_aside_reward(e, sub, forfeited)?;
             let total = sub
                 .bond_amount
                 .checked_add(forfeited)
+                .ok_or(Error::Overflow)?
+                .checked_sub(to_prover)
                 .ok_or(Error::Overflow)?
                 .checked_sub(reward)
                 .ok_or(Error::Overflow)?;
@@ -266,6 +313,7 @@ fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(i128, i128, i128), Error> 
         }
         Verdict::Slashed => {
             let treasury = storage::get_treasury(e).ok_or(Error::NotInitialized)?;
+            to_prover = prover_share(e, sub, sub.bond_amount, prover)?;
             let reward = set_aside_reward(e, sub, sub.bond_amount)?;
             if let Some(chal) = challenge {
                 let challenger_share =
@@ -273,6 +321,8 @@ fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(i128, i128, i128), Error> 
                 let remainder = sub
                     .bond_amount
                     .checked_sub(challenger_share)
+                    .ok_or(Error::Overflow)?
+                    .checked_sub(to_prover)
                     .ok_or(Error::Overflow)?
                     .checked_sub(reward)
                     .ok_or(Error::Overflow)?;
@@ -298,7 +348,16 @@ fn settle(e: &Env, sub: &SubmissionRecord) -> Result<(i128, i128, i128), Error> 
         }
         _ => {}
     }
-    Ok((to_agent, to_challenger, to_treasury))
+    if let Some(prover) = prover.filter(|_| to_prover > 0) {
+        pay(prover, to_prover);
+        ProverRewarded {
+            submission_id: sub.id,
+            prover: prover.clone(),
+            amount: to_prover,
+        }
+        .publish(e);
+    }
+    Ok((to_agent, to_challenger, to_treasury, to_prover))
 }
 
 /// Which side of a consensus verdict was proven wrong: `Some(true)` means the
@@ -405,21 +464,27 @@ impl EscrowGateV2 {
     /// Runs once, atomically with deployment, so there is no window in which
     /// somebody other than the deployer can claim the admin role.
     /// `registry` is the ZkVerifierRegistry a provable submission reads its
-    /// proof verifier from (#499).
+    /// proof verifier from (#499). `prover_reward_bps` is the share of a bond
+    /// forfeited by a proof that goes to whoever submitted it (#503); 0 pays
+    /// nobody. Nothing changes it after deployment.
     pub fn __constructor(
         e: Env,
         admin: Address,
         bond_asset: Address,
         config: ConfigRecord,
         registry: Address,
+        prover_reward_bps: u32,
     ) {
-        if let Err(err) = validate_config(&config) {
+        if let Err(err) = validate_config(&config)
+            .and_then(|()| validate_prover_reward(&config, prover_reward_bps))
+        {
             panic_with_error!(&e, err);
         }
         storage::set_admin(&e, &admin);
         storage::set_treasury(&e, &admin);
         storage::set_bond_asset(&e, &bond_asset);
         storage::set_registry(&e, &registry);
+        storage::set_default_prover_reward_bps(&e, prover_reward_bps);
         storage::set_config(&e, &config);
         ConfigUpdated { config }.publish(&e);
     }
@@ -436,6 +501,8 @@ impl EscrowGateV2 {
             return Err(Error::NotAdmin);
         }
         validate_config(&config)?;
+        // Or a larger challenger split could leave the prover's share uncovered.
+        validate_prover_reward(&config, storage::get_default_prover_reward_bps(&e))?;
         storage::set_config(&e, &config);
         storage::bump_instance(&e);
         ConfigUpdated { config }.publish(&e);
@@ -693,6 +760,7 @@ impl EscrowGateV2 {
             cfg_voter_reward_bps: cfg.voter_reward_bps,
         };
         storage::set_submission(&e, id, &record);
+        storage::set_prover_reward_bps(&e, id, storage::get_default_prover_reward_bps(&e));
 
         SubmissionCreated {
             submission_id: id,
@@ -1083,11 +1151,24 @@ impl EscrowGateV2 {
     /// includes "no output", which is all zeroes and never a valid claim.
     /// Reusing a proof on another submission with the same program and input
     /// is harmless, because it proves the same output.
+    ///
+    /// `prover` is paid the submission's `prover_reward_bps` of the bond the
+    /// proof forfeits: the challenger's if the challenge is rejected, the
+    /// agent's if it is upheld (#503). It does not sign, because all it can do
+    /// here is receive. It must be able to hold the bond asset, or the payment
+    /// and the whole call fail; anyone can then send the proof again.
+    ///
+    /// The reward goes to whoever lands the proof, not provably to whoever
+    /// made it. A proof does not name its maker, so anyone who sees the
+    /// transaction before it lands can copy the seal and name themselves. The
+    /// losing party can do the same, or prove its own loss, and so win back
+    /// that share of its bond. The verdict is the same either way.
     pub fn resolve_challenge_with_proof(
         e: Env,
         submission_id: u64,
         seal: Bytes,
         journal: Bytes,
+        prover: Address,
     ) -> Result<Verdict, Error> {
         let sub = storage::get_submission(&e, submission_id).ok_or(Error::SubmissionNotFound)?;
         let mut chal = storage::get_challenge(&e, submission_id).ok_or(Error::ChallengeNotFound)?;
@@ -1124,7 +1205,7 @@ impl EscrowGateV2 {
         }
         .publish(&e);
 
-        Self::finalize(e, submission_id)
+        Self::finalize_and_pay(e, submission_id, Some(prover))
     }
 
     /// The sole writer of terminal submission state and the sole mover of the
@@ -1147,6 +1228,18 @@ impl EscrowGateV2 {
     /// than freezing the agent's and challenger's funds forever. While a
     /// consensus does exist, the only way out is resolve_challenge().
     pub fn finalize(e: Env, submission_id: u64) -> Result<Verdict, Error> {
+        Self::finalize_and_pay(e, submission_id, None)
+    }
+
+    /// finalize(), plus the prover to reward when a proof has just resolved
+    /// the challenge. Not an entrypoint. resolve_challenge_with_proof() always
+    /// finalizes in the same call, so finalize() never meets a `ZkProof`
+    /// resolution that still owes somebody a reward.
+    fn finalize_and_pay(
+        e: Env,
+        submission_id: u64,
+        prover: Option<Address>,
+    ) -> Result<Verdict, Error> {
         let mut sub =
             storage::get_submission(&e, submission_id).ok_or(Error::SubmissionNotFound)?;
         if sub.finalized {
@@ -1194,7 +1287,7 @@ impl EscrowGateV2 {
         sub.verdict = verdict;
         sub.finalized = true;
         sub.resolution_method = method;
-        let (to_agent, to_challenger, to_treasury) = settle(&e, &sub)?;
+        let (to_agent, to_challenger, to_treasury, to_prover) = settle(&e, &sub, prover.as_ref())?;
         storage::set_submission(&e, submission_id, &sub);
         storage::bump_instance(&e);
         Finalized {
@@ -1207,6 +1300,7 @@ impl EscrowGateV2 {
             to_agent,
             to_challenger,
             to_treasury,
+            to_prover,
         }
         .publish(&e);
         Ok(sub.verdict)
@@ -1300,6 +1394,13 @@ impl EscrowGateV2 {
     /// submission is verified by this address, whatever the registry says now.
     pub fn get_proof_verifier(e: Env, id: u64) -> Option<Address> {
         storage::get_proof_verifier(&e, id)
+    }
+
+    /// The share of a forfeited bond, in basis points, that a proof settling
+    /// this submission pays its prover (#503). Copied at `submit`; `None` if
+    /// the submission does not exist.
+    pub fn get_prover_reward_bps(e: Env, id: u64) -> Option<u32> {
+        storage::get_prover_reward_bps(&e, id)
     }
 
     pub fn get_challenge(e: Env, id: u64) -> Option<ChallengeRecord> {
