@@ -1,3 +1,4 @@
+use crate::pq::PublicKey;
 use soroban_sdk::{contracttype, Address, BytesN, Env};
 use verity_common::{ChallengeRecord, ConfigRecord, ReexecutorInfo, SubmissionRecord};
 
@@ -44,6 +45,13 @@ pub enum DataKey {
     /// A reviewed task program new submissions may commit to (#496): `true`
     /// while active, `false` once retired. Absent means never registered.
     TaskProgram(BytesN<32>),
+    /// Whether every vote must be ML-DSA-signed (#513). Set once by the
+    /// constructor.
+    RequirePqVotes,
+    /// The ML-DSA-44 public key a re-executor registered.
+    PqKey(Address),
+    /// Present when this re-executor's vote on this submission was ML-DSA-signed.
+    PqVote(u64, Address),
 }
 
 // Persistent entries are extended generously on every touch so a submission
@@ -106,6 +114,49 @@ pub fn get_registry(e: &Env) -> Option<Address> {
 
 pub fn set_registry(e: &Env, registry: &Address) {
     e.storage().instance().set(&DataKey::Registry, registry);
+}
+
+pub fn get_require_pq_votes(e: &Env) -> bool {
+    e.storage()
+        .instance()
+        .get(&DataKey::RequirePqVotes)
+        .unwrap_or(false)
+}
+
+pub fn set_require_pq_votes(e: &Env, required: bool) {
+    e.storage()
+        .instance()
+        .set(&DataKey::RequirePqVotes, &required);
+}
+
+pub fn get_pq_key(e: &Env, reexecutor: &Address) -> Option<PublicKey> {
+    e.storage()
+        .persistent()
+        .get(&DataKey::PqKey(reexecutor.clone()))
+}
+
+pub fn set_pq_key(e: &Env, reexecutor: &Address, public_key: &PublicKey) {
+    let key = DataKey::PqKey(reexecutor.clone());
+    e.storage().persistent().set(&key, public_key);
+    extend(e, &key);
+}
+
+/// A key is written once and then only read, so each vote signed with it keeps
+/// it from being archived.
+pub fn bump_pq_key(e: &Env, reexecutor: &Address) {
+    extend(e, &DataKey::PqKey(reexecutor.clone()));
+}
+
+pub fn is_pq_vote(e: &Env, id: u64, reexecutor: &Address) -> bool {
+    e.storage()
+        .persistent()
+        .has(&DataKey::PqVote(id, reexecutor.clone()))
+}
+
+pub fn mark_pq_vote(e: &Env, id: u64, reexecutor: &Address) {
+    let key = DataKey::PqVote(id, reexecutor.clone());
+    e.storage().persistent().set(&key, &true);
+    extend(e, &key);
 }
 
 pub fn get_proof_verifier(e: &Env, id: u64) -> Option<Address> {

@@ -1,4 +1,20 @@
-# Test data: the real RISC Zero verifier
+# Test data
+
+## A signed vote
+
+`mldsa_vote_vector.json` is one ML-DSA-44-signed replay vote (#513): the key pair,
+every field of the message, the message and the signature. `src/pq.rs` describes the
+format. `src/test/pq_votes.rs` rebuilds the file, compares it, and has the gate accept
+the vote. A signer in another language should reproduce `signature` byte for byte from
+`seed` and `message`, with an empty context and FIPS 204's deterministic variant
+(`rnd` is 32 zero bytes). The gate also accepts randomized signatures.
+
+**The key is public. Never register it on a real gate.**
+
+After an intended format change:
+`UPDATE_VECTORS=1 cargo test --locked -p escrow-gate-v2 pq_votes`.
+
+## The real RISC Zero verifier
 
 Used by `src/test/real_proof.rs` (#510), with the proofs in `prover/proofs/`.
 
@@ -38,7 +54,7 @@ The build derives the selector from all of them. It equals the first 4 bytes of
 `Groth16ReceiptVerifierParameters::default().digest()` in `risc0-zkvm` 3.2.0,
 which a unit test in `prover/host/src/prove.rs` pins.
 
-## Refreshing
+### Refreshing
 
 - **A new verifier commit:** change `COMMIT` in `build_verifier.sh`, run it, and
   update this file.

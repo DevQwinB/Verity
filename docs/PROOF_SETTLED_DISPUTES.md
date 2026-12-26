@@ -41,6 +41,7 @@ response, stay optimistic (see [Trust assumptions and limits](#8-trust-assumptio
 | Journal decoder | `escrow_gate_v2::journal::{Journal, decode, digest}`, `JOURNAL_LEN = 68` | in review: #662 (#497) |
 | Journal spec | `prover/JOURNAL.md` | in review: #616 (#517) |
 | Test verifier | `MockRiscZeroVerifier`, `valid_seal` (tests only) | in review: #641 (#490) |
+| ML-DSA-signed votes, beside the proof path | `register_pq_key`, `attest_replay_signed`, `__constructor(…, require_pq_votes)`, `get_require_pq_votes()`; the signed message is specified in `src/pq.rs` | in review (#513) |
 | Settle by proof | `resolve_challenge_with_proof(submission_id, seal, journal) -> Result<Verdict, Error>` | in review: #680 (#508) |
 | Record the settling proof | event and storage for the proof that settled a challenge | **proposed** (#500) |
 | Case matrix | honest, wrong-output, wrong-input, wrong-program and garbage proofs | **proposed** (#501) |

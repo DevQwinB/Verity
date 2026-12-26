@@ -145,4 +145,15 @@ pub enum Error {
     ImageAlreadyRegistered = 76,
     // Marketplace escrow errors.
     EscrowNotFound = 60,
+
+    // ML-DSA-signed replay votes (EscrowGate v2).
+    /// `attest_replay_signed` by a re-executor that has registered no ML-DSA key.
+    PqKeyMissing = 80,
+    /// `attest_replay_signed` with a signature that is not 2420 bytes long. One of the right
+    /// length that does not verify makes the host trap instead (`Error(Crypto, InvalidInput)`).
+    PqSignatureInvalid = 81,
+    /// Plain `attest_replay` on a gate deployed with `require_pq_votes`.
+    PqVoteRequired = 82,
+    /// `register_pq_key` with a key that is not 1312 bytes long.
+    PqKeyMalformed = 83,
 }
