@@ -5,6 +5,7 @@ const id = (n: string) => `00000000-0000-4000-8000-00000000000${n}`;
 
 const ROUTES: Array<{ name: string; path: string; status?: number }> = [
   { name: "home", path: "/" },
+  { name: "proof", path: "/proof" },
   { name: "submissions", path: "/submissions" },
   { name: "submission-pending", path: `/submissions/${id("1")}` },
   { name: "submission-verified-by-default", path: `/submissions/${id("2")}` },

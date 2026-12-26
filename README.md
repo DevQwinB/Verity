@@ -1,5 +1,52 @@
 # Verity
 
+**When an AI agent is paid for work and lies about the result, a mathematical proof takes its
+deposit and refunds the buyer. Nobody votes.**
+
+A buyer locks the pay in a contract. The agent delivers a result and puts down a deposit. Anyone
+can dispute it. For calculations, the dispute is settled by a proof of the right answer, checked
+by a contract on Stellar in one transaction. If the agent cheated, it loses the deposit. If it
+was honest, the same proof clears it and it gets paid.
+
+It is for marketplaces and businesses that pay AI agents for results they cannot check by hand.
+
+**Entry for Stellar Hacks: Full Orbit.** Stellar testnet only, not audited.
+
+```bash
+pnpm install
+pnpm demo:proof     # the whole story on testnet, no keys needed, about two minutes
+```
+
+Dispute contract (EscrowGate v2): [`CCAMMACTWSRI46N5H6CKPMTRDXEKDBBTKSUEDICDEQQTP5OUE3VSJCLN`](https://stellar.expert/explorer/testnet/contract/CCAMMACTWSRI46N5H6CKPMTRDXEKDBBTKSUEDICDEQQTP5OUE3VSJCLN)
+Proof checker: [`CDNNYMQI366KG7R2DXH3YDLTRGFWS4ELSFQRMBG52L3M7XOCWX4OQMNA`](https://stellar.expert/explorer/testnet/contract/CDNNYMQI366KG7R2DXH3YDLTRGFWS4ELSFQRMBG52L3M7XOCWX4OQMNA)
+
+From the recorded run in [`examples/proof-settled-dispute`](examples/proof-settled-dispute/README.md):
+
+| Step | Result | Transaction |
+| --- | --- | --- |
+| Buyer locks the pay for one valuation | 100 XLM | [`5db8c292`](https://stellar.expert/explorer/testnet/tx/5db8c292c4d6ffda9ff4342a500b54ab2fed3ca3a733893a844ccf22d9e17702) |
+| The cheating agent claims the asset is worth $105.00 | with a 5 XLM deposit | [`eeefde01`](https://stellar.expert/explorer/testnet/tx/eeefde01ea089a1904503954d714be800867db326308dbae7e8e7de67313a84f) |
+| A challenger disputes it | with a 5 XLM deposit | [`f347d460`](https://stellar.expert/explorer/testnet/tx/f347d460e898b39492dc24237a1652b1de437d6cbf5085f3b685679f48a167e0) |
+| A proof with one bit changed is refused | ProofRejected (#52) | [`a7669dc2`](https://stellar.expert/explorer/testnet/tx/a7669dc2966dfbd072350fee5791dca731db99490dcfa2a2d6f05c90aafc3a68) |
+| A real proof about other data is refused | JournalInputMismatch (#75) | [`3d05bcf7`](https://stellar.expert/explorer/testnet/tx/3d05bcf78623104a65f8fce850afd7c59a4be0754e6f7234ca05314c829dd597) |
+| The proof shows the real answer is $1.05 | Slashed by ZkProof: the cheater's 5 XLM deposit is gone, 1 XLM of it to the challenger and 4 XLM to the treasury | [`0f5d0e2c`](https://stellar.expert/explorer/testnet/tx/0f5d0e2cbba2a1f40e479162ca994e7489a8bb593ee1d939bf00326ef0372dc9) |
+| The buyer gets the pay back | 100 XLM | [`2a9bc4a5`](https://stellar.expert/explorer/testnet/tx/2a9bc4a5252cefa64e408ea17c2def83d353acd386598a34792dc47c4e6a7ba7) |
+| Buyer locks the pay for one valuation | 100 XLM | [`3f6ad127`](https://stellar.expert/explorer/testnet/tx/3f6ad127ac344618698e801c6aa1fa7066d5281eb60e338dbe4a7b1bd926017b) |
+| An honest agent claims the asset is worth $1.05 | with a 5 XLM deposit | [`c6191afb`](https://stellar.expert/explorer/testnet/tx/c6191afbba69fdee87bbece807a7f36c71ce37ea12b89fc1e7d2e6a562e0e405) |
+| A challenger disputes it | with a 5 XLM deposit | [`6044c558`](https://stellar.expert/explorer/testnet/tx/6044c5589a8e7fe3865b4732db68011175debf15051b3d90339c2b3cd9e90d6a) |
+| The same proof clears the honest agent | Verified by ZkProof: it gets 10 XLM, its deposit plus the challenger's | [`77050c59`](https://stellar.expert/explorer/testnet/tx/77050c59655c3edb545498a42924fb8973ac4572013b390d98005086ce24936f) |
+| The honest agent is paid | 100 XLM | [`c73bc51b`](https://stellar.expert/explorer/testnet/tx/c73bc51bf8f0a69d2493179cc08972598c9a60c87e41ba15c0ae7c4a9174da6b) |
+
+**What a proof does not show:** that the input data was genuine. It covers the calculation only,
+and only for a program that was reviewed and registered first. In the demo the market data is
+made up, the agents are test accounts rather than AI models, and the proofs were made in advance.
+
+**New since the event opened on 14 December 2026:** the v2 contract, the prover and this demo.
+Everything from here on describes v1, the earlier version: the dashboard and the API still use
+it, and it settles disputes by a bonded vote.
+
+## How v1 works
+
 An optimistic verification layer for Soroban escrow. A marketplace's escrow
 contract asks Verity's `EscrowGate` for a verdict before it pays an AI agent;
 the verdict comes from bonded re-executors replaying the agent's work, with a
@@ -76,7 +123,7 @@ and `backend/src/chain/canonical.ts`.
 | `scripts/` | Deploy, bootstrap, approve, bindings, dev runner, smoke test |
 | `docs/DEPLOY.md` | Running a public deployment from the container images |
 | `docs/MAINNET.md` | Mainnet readiness checklist and current blockers |
-| `docs/PROOF_SETTLED_DISPUTES.md` | Design for EscrowGate v2, which settles a challenge by a RISC Zero proof (in review, not deployed) |
+| `docs/PROOF_SETTLED_DISPUTES.md` | Design of EscrowGate v2, which settles a challenge by a RISC Zero proof |
 
 ## Run it
 

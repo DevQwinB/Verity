@@ -1,0 +1,24 @@
+{
+  "deployment": "testnet-v2",
+  "public": false,
+  "network": "testnet",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "rpc_url": "https://soroban-testnet.stellar.org",
+  "escrow_gate_v2_contract_id": "CCAMMACTWSRI46N5H6CKPMTRDXEKDBBTKSUEDICDEQQTP5OUE3VSJCLN",
+  "zk_verifier_registry_contract_id": "CA3FC3G3ETDILHSWVGX3PDN3CABSTIE4LLCMZ4NGLF3RFOL75KBY7RXA",
+  "risc0_groth16_verifier_contract_id": "CDNNYMQI366KG7R2DXH3YDLTRGFWS4ELSFQRMBG52L3M7XOCWX4OQMNA",
+  "example_marketplace_escrow_contract_id": "CDAS7RB3TJR2VC2L3R3FZ4WGN5HIHSBKFWEVLW3MEUDF5M5EROKMGWG6",
+  "bond_asset": "native",
+  "bond_asset_sac_address": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "deployer_public_key": "GARBJW4KRMSTHOG7HCCGPKW4HIPY24KY4NL3UJWAOABFYMOQWZ6ASBCG",
+  "task_programs": {
+    "valuation": "a6d78dd647ed7545748dce33e2b148ee0156a85b8693ff7476d0d788e6560cd5"
+  },
+  "wasm_sha256": {
+    "risc0_groth16_verifier": "56a7030e3592172898bb695115e615bc19ad20c8e07627f53c8fa162742eaf87",
+    "zk_verifier_registry": "78293dcf3dd576fee3916570c0cdeddda3eef51137c8c0ba5b29ddb695093c60",
+    "escrow_gate_v2": "dddc90ae37f18eee7a752cc683738fcf699c54f81225e9d42912dfef7a5fd7fa",
+    "example_marketplace_escrow": "90f6deb0742cd2a1653ea6a7bf496a61a94b982b59f82eb0ebf1e99c8459aeb3"
+  },
+  "deployed_at": "2026-12-24T21:51:10Z"
+}
