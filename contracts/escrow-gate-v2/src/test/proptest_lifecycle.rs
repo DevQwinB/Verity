@@ -343,7 +343,7 @@ impl Run {
         );
         let gate = e.register(
             EscrowGateV2,
-            (admin.clone(), sac.address(), base_config(), registry),
+            (admin.clone(), sac.address(), base_config(), registry, false),
         );
         let actors = |n: usize| -> Vec<Address> {
             (0..n)

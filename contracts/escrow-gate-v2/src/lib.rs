@@ -15,6 +15,7 @@
 
 mod events;
 pub mod journal;
+pub mod pq;
 mod storage;
 mod verifier;
 
@@ -30,10 +31,10 @@ pub const RISC0_GROTH16: soroban_sdk::Symbol = soroban_sdk::symbol_short!("risc0
 
 use events::{
     AdminChanged, AdminProposed, AttestationLockReleased, BondSettled, ChallengeExpired,
-    ChallengeOpened, ChallengeResolved, ConfigUpdated, Finalized, ProgramCommitted,
-    ReexecutorApprovalChanged, ReexecutorRegistered, ReexecutorStakeWithdrawn, ReplayAttested,
-    Slashed, SubmissionCreated, TaskProgramRegistered, TaskProgramRetired, TreasuryChanged,
-    VoterRewarded,
+    ChallengeOpened, ChallengeResolved, ConfigUpdated, Finalized, PqKeyRegistered, PqVoteVerified,
+    ProgramCommitted, ReexecutorApprovalChanged, ReexecutorRegistered, ReexecutorStakeWithdrawn,
+    ReplayAttested, Slashed, SubmissionCreated, TaskProgramRegistered, TaskProgramRetired,
+    TreasuryChanged, VoterRewarded,
 };
 use soroban_sdk::{contract, contractimpl, panic_with_error, Address, Bytes, BytesN, Env, Symbol};
 use verity_common::{
@@ -405,13 +406,15 @@ impl EscrowGateV2 {
     /// Runs once, atomically with deployment, so there is no window in which
     /// somebody other than the deployer can claim the admin role.
     /// `registry` is the ZkVerifierRegistry a provable submission reads its
-    /// proof verifier from (#499).
+    /// proof verifier from (#499). `require_pq_votes` makes this gate take only
+    /// ML-DSA-signed votes (#513). Neither can be changed later.
     pub fn __constructor(
         e: Env,
         admin: Address,
         bond_asset: Address,
         config: ConfigRecord,
         registry: Address,
+        require_pq_votes: bool,
     ) {
         if let Err(err) = validate_config(&config) {
             panic_with_error!(&e, err);
@@ -420,6 +423,7 @@ impl EscrowGateV2 {
         storage::set_treasury(&e, &admin);
         storage::set_bond_asset(&e, &bond_asset);
         storage::set_registry(&e, &registry);
+        storage::set_require_pq_votes(&e, require_pq_votes);
         storage::set_config(&e, &config);
         ConfigUpdated { config }.publish(&e);
     }
@@ -819,6 +823,22 @@ impl EscrowGateV2 {
         storage::get_reexecutor(&e, &reexecutor)
     }
 
+    /// Registers the ML-DSA-44 public key (1312 bytes, as FIPS 204 encodes it)
+    /// that attest_replay_signed() checks this re-executor's votes against
+    /// (#513). Calling it again replaces the key; votes already cast stand.
+    pub fn register_pq_key(e: Env, reexecutor: Address, public_key: Bytes) -> Result<(), Error> {
+        reexecutor.require_auth();
+        let public_key: pq::PublicKey = public_key.try_into().map_err(|_| Error::PqKeyMalformed)?;
+        storage::set_pq_key(&e, &reexecutor, &public_key);
+        storage::bump_instance(&e);
+        PqKeyRegistered {
+            reexecutor,
+            public_key,
+        }
+        .publish(&e);
+        Ok(())
+    }
+
     /// Any account with sufficient active stake may attest on any submission
     /// (off-chain assignment/scheduling is the backend's job, not an on-chain
     /// gate) — unless ConfigRecord::reexecutor_allowlist is on, in which case
@@ -827,6 +847,9 @@ impl EscrowGateV2 {
     /// guard. Records the raw output hash alongside the vote for later
     /// off-chain audit; the contract itself only trusts the boolean `matched`
     /// claim plus bonded-majority economics.
+    ///
+    /// Refused with `PqVoteRequired` on a gate deployed with `require_pq_votes`:
+    /// there every vote goes through attest_replay_signed().
     pub fn attest_replay(
         e: Env,
         reexecutor: Address,
@@ -834,21 +857,70 @@ impl EscrowGateV2 {
         output_hash: BytesN<32>,
         matched: bool,
     ) -> Result<(), Error> {
+        if storage::get_require_pq_votes(&e) {
+            return Err(Error::PqVoteRequired);
+        }
+        Self::record_vote(&e, reexecutor, submission_id, output_hash, matched)
+    }
+
+    /// attest_replay() with an ML-DSA-44 signature by the re-executor's
+    /// registered key over this exact vote (#513). The `pq` module says what is
+    /// signed. The account still authorizes the call as well.
+    ///
+    /// A signature that does not verify makes the host trap, so the call fails
+    /// with `Error(Crypto, InvalidInput)` and not with an error of this contract.
+    /// Like every failure here, that undoes the whole call.
+    pub fn attest_replay_signed(
+        e: Env,
+        reexecutor: Address,
+        submission_id: u64,
+        output_hash: BytesN<32>,
+        matched: bool,
+        signature: Bytes,
+    ) -> Result<(), Error> {
+        let key = storage::get_pq_key(&e, &reexecutor).ok_or(Error::PqKeyMissing)?;
+        let signature: pq::Signature = signature
+            .try_into()
+            .map_err(|_| Error::PqSignatureInvalid)?;
+        let message = pq::vote_message(&e, submission_id, &output_hash, matched);
+        // First, so that a vote the rules refuse says why, before paying for
+        // the signature check.
+        Self::record_vote(&e, reexecutor.clone(), submission_id, output_hash, matched)?;
+        pq::verify(&e, &key, &message, &signature);
+
+        storage::bump_pq_key(&e, &reexecutor);
+        storage::mark_pq_vote(&e, submission_id, &reexecutor);
+        PqVoteVerified {
+            submission_id,
+            reexecutor,
+        }
+        .publish(&e);
+        Ok(())
+    }
+
+    /// Checks and counts one vote, the re-executor's authorization included. Not
+    /// an entrypoint: attest_replay() and attest_replay_signed() share it, so
+    /// the signed path cannot skip a rule.
+    fn record_vote(
+        e: &Env,
+        reexecutor: Address,
+        submission_id: u64,
+        output_hash: BytesN<32>,
+        matched: bool,
+    ) -> Result<(), Error> {
         reexecutor.require_auth();
-        let mut info =
-            storage::get_reexecutor(&e, &reexecutor).ok_or(Error::ReexecutorNotActive)?;
-        let cfg = storage::get_config(&e).ok_or(Error::NotInitialized)?;
+        let mut info = storage::get_reexecutor(e, &reexecutor).ok_or(Error::ReexecutorNotActive)?;
+        let cfg = storage::get_config(e).ok_or(Error::NotInitialized)?;
         if !info.active || info.stake_amount < cfg.min_stake_floor {
             return Err(Error::ReexecutorNotActive);
         }
         if cfg.reexecutor_allowlist && !info.approved {
             return Err(Error::ReexecutorNotApproved);
         }
-        if storage::get_attestation(&e, submission_id, &reexecutor).is_some() {
+        if storage::get_attestation(e, submission_id, &reexecutor).is_some() {
             return Err(Error::AlreadyAttested);
         }
-        let mut sub =
-            storage::get_submission(&e, submission_id).ok_or(Error::SubmissionNotFound)?;
+        let mut sub = storage::get_submission(e, submission_id).ok_or(Error::SubmissionNotFound)?;
         if sub.finalized {
             return Err(Error::ChallengeWindowClosed);
         }
@@ -862,7 +934,7 @@ impl EscrowGateV2 {
         // A challenged submission is the exception: resolve_challenge needs a
         // consensus, and that may only form after the window, so votes on it
         // are accepted until it is finalized.
-        if storage::get_challenge(&e, submission_id).is_none()
+        if storage::get_challenge(e, submission_id).is_none()
             && e.ledger().timestamp() >= sub.submitted_at.saturating_add(sub.challenge_window_s)
         {
             return Err(Error::ChallengeWindowClosed);
@@ -878,13 +950,13 @@ impl EscrowGateV2 {
             return Err(Error::VoteContradictsHash);
         }
 
-        storage::mark_attested(&e, submission_id, &reexecutor, matched);
+        storage::mark_attested(e, submission_id, &reexecutor, matched);
         // The stake this vote is tallied with below. A reward is shared by
         // this weight, not by whatever the stake is when it is paid.
-        storage::set_vote_weight(&e, submission_id, &reexecutor, info.stake_amount);
+        storage::set_vote_weight(e, submission_id, &reexecutor, info.stake_amount);
         info.open_attestations = info.open_attestations.saturating_add(1);
-        storage::set_reexecutor(&e, &reexecutor, &info);
-        storage::bump_instance(&e);
+        storage::set_reexecutor(e, &reexecutor, &info);
+        storage::bump_instance(e);
 
         if matched {
             sub.match_votes += 1;
@@ -899,7 +971,7 @@ impl EscrowGateV2 {
                 .checked_add(info.stake_amount)
                 .ok_or(Error::Overflow)?;
         }
-        storage::set_submission(&e, submission_id, &sub);
+        storage::set_submission(e, submission_id, &sub);
 
         ReplayAttested {
             submission_id,
@@ -907,7 +979,7 @@ impl EscrowGateV2 {
             output_hash,
             matched,
         }
-        .publish(&e);
+        .publish(e);
         Ok(())
     }
 
@@ -1327,6 +1399,22 @@ impl EscrowGateV2 {
     /// The ZkVerifierRegistry set at construction (#499).
     pub fn get_registry(e: Env) -> Option<Address> {
         storage::get_registry(&e)
+    }
+
+    /// Whether this gate takes only ML-DSA-signed votes (#513). Fixed at
+    /// construction, so a re-executor can read it once at startup.
+    pub fn get_require_pq_votes(e: Env) -> bool {
+        storage::get_require_pq_votes(&e)
+    }
+
+    /// The ML-DSA-44 public key `reexecutor` registered, if any (#513).
+    pub fn get_pq_key(e: Env, reexecutor: Address) -> Option<BytesN<{ pq::PUBLIC_KEY_LEN }>> {
+        storage::get_pq_key(&e, &reexecutor)
+    }
+
+    /// Whether `reexecutor`'s vote on submission `id` was ML-DSA-signed (#513).
+    pub fn is_pq_vote(e: Env, id: u64, reexecutor: Address) -> bool {
+        storage::is_pq_vote(&e, id, &reexecutor)
     }
 
     /// The token every bond and stake is paid in. It is set by the constructor

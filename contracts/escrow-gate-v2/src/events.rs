@@ -77,6 +77,26 @@ pub struct ReplayAttested {
     pub matched: bool,
 }
 
+/// A re-executor registered or replaced the ML-DSA-44 key that its signed votes
+/// are checked against (#513). Whoever re-checks an old vote needs the key of its time.
+#[contractevent]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PqKeyRegistered {
+    #[topic]
+    pub reexecutor: Address,
+    pub public_key: BytesN<{ crate::pq::PUBLIC_KEY_LEN }>,
+}
+
+/// The vote in the `ReplayAttested` just before this carried a valid ML-DSA
+/// signature (#513).
+#[contractevent]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PqVoteVerified {
+    #[topic]
+    pub submission_id: u64,
+    pub reexecutor: Address,
+}
+
 #[contractevent]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChallengeOpened {

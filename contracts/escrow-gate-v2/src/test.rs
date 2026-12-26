@@ -13,6 +13,8 @@ use zk_verifier_registry::{ZkVerifierRegistry, ZkVerifierRegistryClient};
 
 /// A stand-in RISC Zero verifier with the real interface (#490).
 pub(crate) mod mock_verifier;
+/// Votes signed with ML-DSA (#513).
+mod pq_votes;
 /// Settling a challenge with a proof (#508).
 mod proof_settlement;
 /// Every token is accounted for, whatever the order of votes and proofs (#515).
@@ -56,6 +58,10 @@ fn setup(e: &Env) -> World<'_> {
 }
 
 fn setup_with(e: &Env, config: ConfigRecord) -> World<'_> {
+    setup_gate(e, config, false)
+}
+
+fn setup_gate(e: &Env, config: ConfigRecord, require_pq_votes: bool) -> World<'_> {
     e.mock_all_auths();
     let admin = Address::generate(e);
     let sac = e.register_stellar_asset_contract_v2(admin.clone());
@@ -69,7 +75,13 @@ fn setup_with(e: &Env, config: ConfigRecord) -> World<'_> {
 
     let id = e.register(
         EscrowGateV2,
-        (admin.clone(), sac.address(), config, registry_id),
+        (
+            admin.clone(),
+            sac.address(),
+            config,
+            registry_id,
+            require_pq_votes,
+        ),
     );
     let client = EscrowGateV2Client::new(e, &id);
 
@@ -122,6 +134,7 @@ fn get_bond_asset_returns_the_token_the_gate_was_deployed_with() {
             other.address(),
             default_config(),
             w.registry.address.clone(),
+            false,
         ),
     );
     let second = EscrowGateV2Client::new(&e, &id);
@@ -584,6 +597,7 @@ mod proof_verifier {
                 w.token.address.clone(),
                 default_config(),
                 not_a_contract,
+                false,
             ),
         );
         let gate = EscrowGateV2Client::new(&e, &id);
