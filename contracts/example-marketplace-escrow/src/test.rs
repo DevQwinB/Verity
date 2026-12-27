@@ -1750,7 +1750,13 @@ mod task_program {
         );
         let gate = e.register(
             EscrowGateV2,
-            (admin.clone(), sac.address(), default_config(), registry),
+            (
+                admin.clone(),
+                sac.address(),
+                default_config(),
+                registry,
+                0u32,
+            ),
         );
         let gate = EscrowGateV2Client::new(&e, &gate);
         for program in [PROGRAM, OTHER_PROGRAM] {
