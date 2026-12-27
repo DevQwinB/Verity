@@ -2,7 +2,9 @@
 //! then `resolve_challenge_with_proof` ends, or leave no trace.
 
 use super::mock_verifier::MockRiscZeroVerifier;
-use super::proof_settlement::{proof, unchallenged, Dispute, CHALLENGE_BOND, CLAIM, IMAGE, INPUT};
+use super::proof_settlement::{
+    proof, unchallenged, unchallenged_in, Dispute, CHALLENGE_BOND, CLAIM, IMAGE, INPUT,
+};
 use super::*;
 use soroban_sdk::{testutils::Events as _, xdr::ContractEvent, Bytes};
 
@@ -228,4 +230,24 @@ fn the_challenger_authorizes_once_and_must() {
     let auths = e.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, d.challenger);
+}
+
+/// Whoever brings the proof is paid for it: here the challenger, on top of the
+/// challenger's own share (#503).
+#[test]
+fn the_challenger_is_paid_the_provers_share_too() {
+    let e = Env::default();
+    let verifier = e.register(super::mock_verifier::MockRiscZeroVerifier, ());
+    let w = setup_paying(&e, default_config(), 1000);
+    let d = unchallenged_in(w, &verifier, Some(IMAGE), INPUT, CLAIM);
+    let (seal, journal) = proof(&e, INPUT, OTHER_OUTPUT);
+    let before = d.w.token.balance(&d.challenger);
+    let bond = d.w.client.get_submission(&d.id).unwrap().bond_amount;
+    d.w.client
+        .challenge_with_proof(&d.challenger, &d.id, &CHALLENGE_BOND, &seal, &journal);
+    // A fifth of the agent's bond for the challenge, a tenth for the proof.
+    assert_eq!(
+        d.w.token.balance(&d.challenger) - before,
+        bond / 5 + bond / 10
+    );
 }

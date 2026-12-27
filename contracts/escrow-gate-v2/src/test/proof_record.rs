@@ -88,6 +88,7 @@ fn a_settling_proof_is_recorded_and_published_before_the_verdict() {
                 to_agent,
                 to_challenger,
                 to_treasury,
+                to_prover: 0,
             }
             .to_xdr(&e, gate),
         ];

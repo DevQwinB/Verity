@@ -74,6 +74,9 @@ const config = nativeToScVal(
   },
 );
 
+// The share of a lost deposit paid to whoever lands the settling proof.
+const PROVER_REWARD_BPS = 1000;
+
 const xlm = Asset.native().contractId(PASSPHRASE);
 const verifier = await deploy("risc0_groth16_verifier", "contracts/escrow-gate-v2/testdata/groth16_verifier.wasm", []);
 const registry = await deploy("zk_verifier_registry", `${BUILT}/zk_verifier_registry.wasm`, [admin.toScVal()]);
@@ -82,6 +85,7 @@ const gate = await deploy("escrow_gate_v2", `${BUILT}/escrow_gate_v2.wasm`, [
   new Address(xlm).toScVal(),
   config,
   new Address(registry).toScVal(),
+  nativeToScVal(PROVER_REWARD_BPS, { type: "u32" }),
 ]);
 const escrow = await deploy("example_marketplace_escrow", `${BUILT}/example_marketplace_escrow.wasm`, [
   new Address(gate).toScVal(),
@@ -114,6 +118,7 @@ writeFileSync(
       bond_asset: "native",
       bond_asset_sac_address: xlm,
       deployer_public_key: deployer.publicKey(),
+      prover_reward_bps: PROVER_REWARD_BPS,
       task_programs: { valuation: proof.image_id },
       wasm_sha256: wasmHashes,
       deployed_at: `${new Date().toISOString().slice(0, 19)}Z`,

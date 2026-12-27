@@ -6,6 +6,12 @@ are in [`deployments/testnet-v2.json`](../deployments/testnet-v2.json), and
 [`examples/proof-settled-dispute`](../examples/proof-settled-dispute/README.md)
 runs disputes on them. The dashboard and the API still use v1.
 
+**The testnet run used an earlier commit**, [`e2c91ea`](https://github.com/DevQwinB/Verity/commit/e2c91ea17cf36f1ee42c70653b84be8dd55af4e4)
+of 24 December 2026: building it again gives the gate's `wasm_sha256` in that file.
+Merged since, and so not in the deployed gate: the prover's share (#503), the proof
+period (#509), `challenge_with_proof` (#507) and `get_proof` (#500). This document
+describes the source on `main`, which has not been deployed.
+
 ## Summary
 
 Work is still paid optimistically: a submission that nobody challenges is
@@ -41,11 +47,12 @@ response, stay optimistic (see [Trust assumptions and limits](#8-trust-assumptio
 | Journal decoder | `escrow_gate_v2::journal::{Journal, decode, digest}`, `JOURNAL_LEN = 68` | merged: #662 (#497) |
 | Journal spec | `prover/JOURNAL.md` | merged: #616 (#517) |
 | Test verifier | `MockRiscZeroVerifier`, `valid_seal` (tests only) | merged: #641 (#490) |
-| Settle by proof | `resolve_challenge_with_proof(submission_id, seal, journal) -> Result<Verdict, Error>` | merged: #680 (#508) |
-| Record the settling proof | event and storage for the proof that settled a challenge | **proposed** (#500) |
-| Case matrix | honest, wrong-output, wrong-input, wrong-program and garbage proofs | **proposed** (#501) |
-| A proof overrules the votes | `ProofPeriodOpen` (77), and the timing in [§2](#2-flow) | in review (#509) |
-| Challenge and settle in one call | `challenge_with_proof(challenger, submission_id, bond, seal, journal) -> Result<Verdict, Error>` | in review (#507) |
+| Settle by proof | `resolve_challenge_with_proof(submission_id, seal, journal, prover) -> Result<Verdict, Error>` | merged: #680 (#508) |
+| Pay the prover | `__constructor(…, prover_reward_bps)`, `get_prover_reward_bps(id)`, event `ProverRewarded`, `BondSettled.to_prover` | merged: #687 (#503) |
+| Record the settling proof | `get_proof(id) -> Option<ProofRecord>`, event `ChallengeProven` | merged: #646 (#500) |
+| Case matrix | honest, wrong-output, wrong-input, wrong-program and garbage proofs | merged: #647 (#501) |
+| A proof overrules the votes | `ProofPeriodOpen` (77), and the timing in [§2](#2-flow) | merged: #694 (#509) |
+| Challenge and settle in one call | `challenge_with_proof(challenger, submission_id, bond, seal, journal) -> Result<Verdict, Error>` | merged: #693 (#507) |
 
 ## 1. Problem and claim
 
@@ -108,9 +115,10 @@ whose agent committed a reviewed program.
 4. **Prove (off-chain).** Anyone runs the committed program on the input
    artifact in the RISC Zero zkVM and gets a Groth16 seal and the journal. The
    challenger wants this if the agent lied, and the agent wants it if it
-   didn't. Nobody is paid to prove ([open question 4](#9-open-questions)).
+   didn't. Whoever submits the settling proof is paid a share of the
+   losing bond (step 6).
 5. **Settle (#508, merged in #680).** Anyone calls
-   `resolve_challenge_with_proof(submission_id, seal, journal)`. The checks
+   `resolve_challenge_with_proof(submission_id, seal, journal, prover)`. The checks
    in [§3](#3-what-the-contract-checks-in-order) run. Then
    `resolution_method = ZkProof`, `ChallengeResolved` is published, and
    `finalize` writes the terminal verdict and settles the bonds.
@@ -130,6 +138,17 @@ whose agent committed a reviewed program.
      deployed), and the rest of the agent's bond goes to the treasury.
    - **Rejected** (the proven output equals the claim): the verdict is
      `verified`. The challenger's bond goes to the agent.
+
+   Either way, `prover` is first paid the submission's `prover_reward_bps` of
+   the forfeited bond (#503): out of the treasury's part when upheld, out of
+   the agent's gain when rejected. The share is set at deployment and copied at
+   submit. It goes to whoever *lands* the proof: anyone who sees the
+   transaction first can copy the seal and name themselves, and so can the
+   losing party, which wins back that share of its own bond. The verdict is the
+   same either way.
+
+   `challenge_with_proof` names no prover: the challenger brings the proof and is
+   paid that share too.
 
    A proof can arrive at any time until the submission is finalized. If no proof
    and no quorum arrive, the challenge ends as v1's does.
@@ -417,8 +436,9 @@ Soroban verifier today. It's a candidate for proving `Retrieval` inputs later
    ([§5](#5-verifier)). The router would undo the freeze at submit.
 3. **Where the verifier comes from on mainnet.** No maintained deployment was
    found. On testnet Verity runs its own.
-4. **Paying the prover.** Nothing pays for a proof today. Should part of the
-   losing bond go to whoever submits the settling proof?
+4. **How large the prover's share should be.** The mechanism is in (#503), but
+   no rate has been chosen. It has to cover a proof's cost, yet it is also what
+   a losing party can win back by submitting the proof itself.
 5. **The full fee**, measured by simulation against a deployed verifier, and
    v2's overhead around the call ([§6](#6-costs)).
 6. **Proving `Retrieval` inputs**, for example with zkTLS, so those tasks can

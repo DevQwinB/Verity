@@ -32,6 +32,9 @@ mod proptest_proof;
 /// The same, with the real verifier wasm and real proofs (#510).
 mod real_proof;
 
+/// Paying whoever submits the settling proof (#503).
+mod prover_reward;
+
 const STROOP: i128 = 1;
 const XLM: i128 = 10_000_000 * STROOP;
 
@@ -68,6 +71,11 @@ fn setup(e: &Env) -> World<'_> {
 }
 
 fn setup_with(e: &Env, config: ConfigRecord) -> World<'_> {
+    setup_paying(e, config, 0)
+}
+
+/// A gate that pays provers `prover_reward_bps` of a forfeited bond (#503).
+fn setup_paying(e: &Env, config: ConfigRecord, prover_reward_bps: u32) -> World<'_> {
     e.mock_all_auths();
     let admin = Address::generate(e);
     let sac = e.register_stellar_asset_contract_v2(admin.clone());
@@ -81,7 +89,13 @@ fn setup_with(e: &Env, config: ConfigRecord) -> World<'_> {
 
     let id = e.register(
         EscrowGateV2,
-        (admin.clone(), sac.address(), config, registry_id),
+        (
+            admin.clone(),
+            sac.address(),
+            config,
+            registry_id,
+            prover_reward_bps,
+        ),
     );
     let client = EscrowGateV2Client::new(e, &id);
 
@@ -134,6 +148,7 @@ fn get_bond_asset_returns_the_token_the_gate_was_deployed_with() {
             other.address(),
             default_config(),
             w.registry.address.clone(),
+            0u32,
         ),
     );
     let second = EscrowGateV2Client::new(&e, &id);
@@ -596,6 +611,7 @@ mod proof_verifier {
                 w.token.address.clone(),
                 default_config(),
                 not_a_contract,
+                0u32,
             ),
         );
         let gate = EscrowGateV2Client::new(&e, &id);

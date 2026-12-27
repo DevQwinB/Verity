@@ -13,6 +13,10 @@ pnpm demo:proof     # no keys or accounts needed, about two minutes
 Uses the contracts in [`deployments/testnet-v2.json`](../../deployments/testnet-v2.json).
 [`testnet-run.json`](testnet-run.json) is a recorded run (`pnpm demo:proof --record`).
 
+**The testnet contracts were built from an earlier commit**, [`e2c91ea`](https://github.com/DevQwinB/Verity/commit/e2c91ea17cf36f1ee42c70653b84be8dd55af4e4).
+Changes to EscrowGate v2 merged since then, such as paying whoever brings the proof (#503), are in the
+source and its tests but not in this deployment or in the recorded run.
+
 ## What is real and what is not
 
 - **Real:** the contracts, every transaction, and both proofs, checked on the network by

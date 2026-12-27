@@ -75,7 +75,10 @@ async function disputedJob(agent: Keypair, claim: { value: string; output_hash: 
   return { id, escrowId };
 }
 
-const settleArgs = (id: bigint, seal: string, journal: string) => [u64(id), hex(seal), hex(journal)];
+// A gate built since #687 also takes the account to pay for the proof. The one in
+// deployments/testnet-v2.json is older and takes three arguments.
+const prover = net.prover_reward_bps === undefined ? [] : [address(watcher)];
+const settleArgs = (id: bigint, seal: string, journal: string) => [u64(id), hex(seal), hex(journal), ...prover];
 const altered = (h: string) => h.slice(0, -2) + (parseInt(h.slice(-2), 16) ^ 1).toString(16).padStart(2, "0");
 
 // 1. The cheater

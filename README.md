@@ -20,7 +20,9 @@ pnpm demo:proof     # the whole story on testnet, no keys needed, about two minu
 Dispute contract (EscrowGate v2): [`CCAMMACTWSRI46N5H6CKPMTRDXEKDBBTKSUEDICDEQQTP5OUE3VSJCLN`](https://stellar.expert/explorer/testnet/contract/CCAMMACTWSRI46N5H6CKPMTRDXEKDBBTKSUEDICDEQQTP5OUE3VSJCLN)
 Proof checker: [`CDNNYMQI366KG7R2DXH3YDLTRGFWS4ELSFQRMBG52L3M7XOCWX4OQMNA`](https://stellar.expert/explorer/testnet/contract/CDNNYMQI366KG7R2DXH3YDLTRGFWS4ELSFQRMBG52L3M7XOCWX4OQMNA)
 
-From the recorded run in [`examples/proof-settled-dispute`](examples/proof-settled-dispute/README.md):
+From the recorded run in [`examples/proof-settled-dispute`](examples/proof-settled-dispute/README.md).
+The contracts it used were built from an earlier commit, [`e2c91ea`](https://github.com/DevQwinB/Verity/commit/e2c91ea17cf36f1ee42c70653b84be8dd55af4e4);
+what was merged after it is not in them.
 
 | Step | Result | Transaction |
 | --- | --- | --- |

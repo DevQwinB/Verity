@@ -19,15 +19,15 @@
 //!   output, a seal the verifier rejects, or a valid proof about another input;
 //! - `RetireTaskProgram`.
 //!
-//! Not covered, because they have not landed: `challenge_with_proof` (#507), a reward
-//! for the prover (#503, see [`PROVER_REWARD_BPS`]) and `get_proof` (#500).
+//! Not covered, because they landed after this test was written:
+//! `challenge_with_proof` (#507) and `get_proof` (#500).
 //!
 //! # Invariants, checked after every step
 //!
 //! 1. Conservation: the gate's token balance is exactly every re-executor's stake,
 //!    plus the bonds of every unfinalized submission, plus what every reward pool
 //!    still holds. A settlement by proof pays both bonds out in full, to exactly who
-//!    the verdict says, and sets nothing aside.
+//!    the verdict says and the prover its share (#503), and sets nothing aside.
 //! 2. Finality: a finalized submission's verdict, method and challenge record never
 //!    change, and a later `finalize` moves no tokens. The snapshotted config and the
 //!    committed program never change, even once that program is retired.
@@ -65,10 +65,8 @@ use std::{cell::RefCell, collections::BTreeMap};
 use verity_common::{ConfigRecord, Resolution, ResolutionMethod, TaskType, Verdict};
 use zk_verifier_registry::{ZkVerifierRegistry, ZkVerifierRegistryClient};
 
-/// The share of a forfeited bond paid to whoever sent the settling proof. Nobody is
-/// paid one yet; #503 adds it, and this then has to be the share its gate is
-/// deployed with.
-const PROVER_REWARD_BPS: i128 = 0;
+/// The share of a forfeited bond paid to whoever sent the settling proof (#503).
+const PROVER_REWARD_BPS: u32 = 700;
 
 const XLM: i128 = 10_000_000;
 const FUNDS: i128 = 1_000_000 * XLM;
@@ -309,6 +307,8 @@ struct Run {
     gate: Address,
     token: Address,
     treasury: Address,
+    /// Named with every proof.
+    prover: Address,
     rexes: Vec<Address>,
     agents: Vec<Address>,
     challengers: Vec<Address>,
@@ -338,7 +338,13 @@ impl Run {
         );
         let gate = e.register(
             EscrowGateV2,
-            (admin.clone(), sac.address(), base_config(), registry),
+            (
+                admin.clone(),
+                sac.address(),
+                base_config(),
+                registry,
+                PROVER_REWARD_BPS,
+            ),
         );
         let actors = |n: usize| -> Vec<Address> {
             (0..n)
@@ -358,6 +364,7 @@ impl Run {
             token: sac.address(),
             // The constructor makes the admin the treasury.
             treasury: admin,
+            prover: Address::generate(&e),
             rexes,
             agents,
             challengers,
@@ -468,15 +475,17 @@ impl Run {
         (seal, journal)
     }
 
-    /// The balances a settlement of `id` can pay into: agent, challenger, treasury.
+    /// The balances a settlement of `id` can pay into: agent, challenger, treasury,
+    /// prover.
     /// The challenger's is 0 when there is none.
-    fn payees(&self, id: u64) -> [i128; 3] {
+    fn payees(&self, id: u64) -> [i128; 4] {
         let token = token::Client::new(&self.e, &self.token);
         let c = self.client();
         [
             c.get_submission(&id).map(|s| s.agent),
             c.get_challenge(&id).map(|c| c.challenger),
             Some(self.treasury.clone()),
+            Some(self.prover.clone()),
         ]
         .map(|who| who.map_or(0, |who| token.balance(&who)))
     }
@@ -600,7 +609,7 @@ impl Run {
             Action::ResolveWithProof { sub, proof } => {
                 let id = self.proof_sub(sub);
                 let (seal, journal) = self.prove(id, proof);
-                c.try_resolve_challenge_with_proof(&id, &seal, &journal)
+                c.try_resolve_challenge_with_proof(&id, &seal, &journal, &self.prover)
                     .is_ok()
             }
             Action::RetireTaskProgram { program } => {
@@ -987,8 +996,8 @@ fn check(step: usize, action: &Action, ok: bool, before: &Observed, after: &Obse
 }
 
 /// Invariants 1 and 6 for one `ResolveWithProof`: whether it had to be accepted, and
-/// where every token then went. `paid` is what the agent, the challenger and the
-/// treasury each received.
+/// where every token then went. `paid` is what the agent, the challenger, the
+/// treasury and the prover each received.
 fn check_proof(
     at: &str,
     proof: Proof,
@@ -996,7 +1005,7 @@ fn check_proof(
     before: &Observed,
     after: &Observed,
     id: u64,
-    paid: [i128; 3],
+    paid: [i128; 4],
 ) {
     let find = |o: &Observed| o.subs.iter().find(|s| s.id == id).cloned();
     let settles = match find(before) {
@@ -1016,21 +1025,22 @@ fn check_proof(
 
     let (bond, challenge_bond) = (b.bond, b.challenge_bond.unwrap());
     let share = |amount: i128, bps: i128| amount * bps / 10_000;
-    let (to, prover) = if verdict == Verdict::Verified {
-        let prover = share(challenge_bond, PROVER_REWARD_BPS);
-        ([bond + challenge_bond - prover, 0, 0], prover)
+    let prover_bps = PROVER_REWARD_BPS as i128;
+    let to = if verdict == Verdict::Verified {
+        let prover = share(challenge_bond, prover_bps);
+        [bond + challenge_bond - prover, 0, 0, prover]
     } else {
-        let prover = share(bond, PROVER_REWARD_BPS);
+        let prover = share(bond, prover_bps);
         let split = share(bond, b.cfg.2 as i128);
-        ([0, challenge_bond + split, bond - split - prover], prover)
+        [0, challenge_bond + split, bond - split - prover, prover]
     };
     assert_eq!(
         paid, to,
-        "{at}: {id} paid agent, challenger and treasury wrongly"
+        "{at}: {id} paid agent, challenger, treasury and prover wrongly"
     );
     assert_eq!(
         before.gate_balance - after.gate_balance,
-        to.iter().sum::<i128>() + prover,
+        to.iter().sum::<i128>(),
         "{at}: the gate did not pay out exactly {id}'s two bonds"
     );
 }
@@ -1183,7 +1193,7 @@ fn run_lifecycle(
         check(step + 1, action, ok, &before, &after, &run);
         if let Some((id, proof, had)) = proof {
             let has = run.payees(id);
-            let paid = [has[0] - had[0], has[1] - had[1], has[2] - had[2]];
+            let paid = std::array::from_fn(|who| has[who] - had[who]);
             let at = format!("step {}, {action:?} (accepted: {ok})", step + 1);
             check_proof(&at, proof, ok, &before, &after, id, paid);
         }

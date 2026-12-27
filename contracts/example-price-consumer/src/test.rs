@@ -58,7 +58,7 @@ fn setup(require_checked: bool) -> World {
     };
     let gate = e.register(
         EscrowGateV2,
-        (admin.clone(), sac.address(), config, registry),
+        (admin.clone(), sac.address(), config, registry, 0u32),
     );
     let gate = EscrowGateV2Client::new(&e, &gate);
     for (image_id, name) in [

@@ -17,6 +17,8 @@ pub(super) struct Dispute<'a> {
     pub id: u64,
     pub agent: Address,
     pub challenger: Address,
+    /// Named with every proof `settle` sends.
+    pub prover: Address,
 }
 
 /// Submits `claim` on `input` with `verifier` frozen for it, and challenges it.
@@ -27,7 +29,18 @@ pub(super) fn dispute<'a>(
     input: [u8; 32],
     claim: [u8; 32],
 ) -> Dispute<'a> {
-    let d = unchallenged(e, verifier, image_id, input, claim);
+    dispute_in(setup(e), verifier, image_id, input, claim)
+}
+
+/// The same, on a gate the test set up itself.
+pub(super) fn dispute_in<'a>(
+    w: World<'a>,
+    verifier: &Address,
+    image_id: Option<[u8; 32]>,
+    input: [u8; 32],
+    claim: [u8; 32],
+) -> Dispute<'a> {
+    let d = unchallenged_in(w, verifier, image_id, input, claim);
     d.w.client
         .open_challenge(&d.challenger, &d.id, &CHALLENGE_BOND);
     d
@@ -41,7 +54,18 @@ pub(super) fn unchallenged<'a>(
     input: [u8; 32],
     claim: [u8; 32],
 ) -> Dispute<'a> {
-    let w = setup(e);
+    unchallenged_in(setup(e), verifier, image_id, input, claim)
+}
+
+/// [`unchallenged`], on a gate the test set up itself.
+pub(super) fn unchallenged_in<'a>(
+    w: World<'a>,
+    verifier: &Address,
+    image_id: Option<[u8; 32]>,
+    input: [u8; 32],
+    claim: [u8; 32],
+) -> Dispute<'a> {
+    let e = &w.e.clone();
     w.registry.deregister_verifier(&w.admin, &RISC0_GROTH16);
     w.registry
         .register_verifier(&w.admin, &RISC0_GROTH16, verifier);
@@ -68,6 +92,7 @@ pub(super) fn unchallenged<'a>(
         id,
         agent,
         challenger,
+        prover: Address::generate(e),
     }
 }
 
@@ -76,7 +101,7 @@ impl Dispute<'_> {
         match self
             .w
             .client
-            .try_resolve_challenge_with_proof(&self.id, seal, journal)
+            .try_resolve_challenge_with_proof(&self.id, seal, journal, &self.prover)
         {
             Ok(Ok(verdict)) => Ok(verdict),
             Err(Ok(err)) => Err(err),
@@ -229,7 +254,7 @@ fn a_submission_without_a_program_or_a_challenge_is_refused() {
     ] {
         assert_eq!(
             d.w.client
-                .try_resolve_challenge_with_proof(&id, &seal, &journal),
+                .try_resolve_challenge_with_proof(&id, &seal, &journal, &d.prover),
             Err(Ok(err))
         );
     }
