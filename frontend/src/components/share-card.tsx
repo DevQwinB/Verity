@@ -53,7 +53,7 @@ export function shareCard(submission?: { number: string; verdict: VerdictDescrip
           </div>
         ) : (
           <div style={{ display: "flex", fontSize: 68, lineHeight: 1.2 }}>
-            Verdicts an escrow can check before it pays an agent.
+            Catch an AI agent lying and it loses its deposit.
           </div>
         )}
       </div>

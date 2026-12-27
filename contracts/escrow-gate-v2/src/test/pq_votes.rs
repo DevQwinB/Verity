@@ -293,7 +293,7 @@ fn a_gate_that_requires_signed_votes_refuses_plain_ones() {
     assert!(!setup(&e).client.get_require_pq_votes());
 
     let e = Env::default();
-    let w = setup_gate(&e, default_config(), true);
+    let w = setup_gate(&e, default_config(), 0, true);
     assert!(w.client.get_require_pq_votes());
     let key = Key::new(1);
     let id = submit_default(&w, &Address::generate(&e));
@@ -385,6 +385,7 @@ fn the_published_vector_is_current_and_verifies() {
             w.token.address.clone(),
             default_config(),
             w.registry.address.clone(),
+            0u32,
             true,
         ),
     );

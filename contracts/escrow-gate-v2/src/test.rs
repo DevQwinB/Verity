@@ -11,16 +11,31 @@ use soroban_sdk::{
 use verity_common::{ConfigRecord, Error, Resolution, ResolutionMethod, TaskType, Verdict};
 use zk_verifier_registry::{ZkVerifierRegistry, ZkVerifierRegistryClient};
 
+/// Opening and proving a challenge in one call (#507).
+mod challenge_with_proof;
+/// What each way of settling costs on chain (#504).
+mod cost_report;
 /// A stand-in RISC Zero verifier with the real interface (#490).
 pub(crate) mod mock_verifier;
 /// Votes signed with ML-DSA (#513).
 mod pq_votes;
+/// Every way a dispute proof can be right or wrong (#501).
+mod proof_disputes;
+/// A vote cannot shut the door on a proof (#509).
+mod proof_period;
+/// What is kept and published about a proof that settled a challenge (#500).
+mod proof_record;
 /// Settling a challenge with a proof (#508).
 mod proof_settlement;
 /// Every token is accounted for, whatever the order of votes and proofs (#515).
 mod proptest_lifecycle;
+/// The verdict follows the proven output hash, whatever the hashes (#506).
+mod proptest_proof;
 /// The same, with the real verifier wasm and real proofs (#510).
 mod real_proof;
+
+/// Paying whoever submits the settling proof (#503).
+mod prover_reward;
 
 const STROOP: i128 = 1;
 const XLM: i128 = 10_000_000 * STROOP;
@@ -58,10 +73,20 @@ fn setup(e: &Env) -> World<'_> {
 }
 
 fn setup_with(e: &Env, config: ConfigRecord) -> World<'_> {
-    setup_gate(e, config, false)
+    setup_gate(e, config, 0, false)
 }
 
-fn setup_gate(e: &Env, config: ConfigRecord, require_pq_votes: bool) -> World<'_> {
+/// A gate that pays provers `prover_reward_bps` of a forfeited bond (#503).
+fn setup_paying(e: &Env, config: ConfigRecord, prover_reward_bps: u32) -> World<'_> {
+    setup_gate(e, config, prover_reward_bps, false)
+}
+
+fn setup_gate(
+    e: &Env,
+    config: ConfigRecord,
+    prover_reward_bps: u32,
+    require_pq_votes: bool,
+) -> World<'_> {
     e.mock_all_auths();
     let admin = Address::generate(e);
     let sac = e.register_stellar_asset_contract_v2(admin.clone());
@@ -80,6 +105,7 @@ fn setup_gate(e: &Env, config: ConfigRecord, require_pq_votes: bool) -> World<'_
             sac.address(),
             config,
             registry_id,
+            prover_reward_bps,
             require_pq_votes,
         ),
     );
@@ -134,6 +160,7 @@ fn get_bond_asset_returns_the_token_the_gate_was_deployed_with() {
             other.address(),
             default_config(),
             w.registry.address.clone(),
+            0u32,
             false,
         ),
     );
@@ -441,6 +468,7 @@ fn example_marketplace_releases_a_verified_escrow_against_v2() {
         &(1000 * XLM),
         &(1000 * XLM),
         &None,
+        &None,
         &(e.ledger().timestamp() + 86_400),
     );
     let submission_id = w.client.submit(
@@ -597,6 +625,7 @@ mod proof_verifier {
                 w.token.address.clone(),
                 default_config(),
                 not_a_contract,
+                0u32,
                 false,
             ),
         );
@@ -982,15 +1011,6 @@ mod task_programs {
 
         assert_eq!(w.client.get_image_id(&submission), Some(id));
         assert!(w.client.get_submission(&submission).is_some());
-    }
-
-    #[test]
-    #[ignore = "needs the proof-settlement path, which lands later in the v2 chain"]
-    fn a_dispute_on_a_retired_program_still_settles_by_proof() {
-        // TODO(#496): once v2 can settle a challenge by proof, submit with a
-        // registered program, challenge, retire the program, then settle by
-        // proof and assert the verdict. The proof path must read the
-        // submission's committed image_id (get_image_id), never the live list.
     }
 }
 

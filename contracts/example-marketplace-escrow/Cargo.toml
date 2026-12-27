@@ -17,6 +17,10 @@ soroban-sdk = { workspace = true, features = ["testutils"] }
 # [dependencies]: linking the crate into this contract would pull EscrowGate's
 # entrypoints into its wasm.
 escrow-gate = { path = "../escrow-gate", features = ["testutils"] }
+# EscrowGate v2 and the registry it reads, for escrows that pin a task program
+# (#505). Dev-dependencies only, for the same reason.
+escrow-gate-v2 = { path = "../escrow-gate-v2", features = ["testutils"] }
+zk-verifier-registry = { path = "../zk-verifier-registry", features = ["testutils"] }
 
 [features]
 testutils = ["soroban-sdk/testutils"]

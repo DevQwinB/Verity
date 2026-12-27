@@ -119,13 +119,15 @@ pub enum Error {
     VerifierNotRegistered = 50,
     /// ZkVerifierRegistry `register_verifier` for a proof system that already has one.
     VerifierAlreadyRegistered = 51,
-    /// Reserved for proof verification: not returned by any entrypoint yet. EscrowGate v2 is to
-    /// return it for a proof the verifier rejects.
+    /// EscrowGate v2 `resolve_challenge_with_proof` with a proof the verifier does not accept.
     ProofRejected = 52,
 
     /// The escrow pins an input (`input_hash` on `EscrowRecord`), and the
     /// submission was made on a different one.
     EscrowInputMismatch = 61,
+    /// The escrow pins a task program (`image_id` on `EscrowRecord`), and the
+    /// submission committed another one, or none.
+    EscrowImageMismatch = 62,
 
     // Proof-settled disputes (EscrowGate v2). VerifierNotRegistered (50) and
     // ProofRejected (52) above are reused as they are.
@@ -143,6 +145,9 @@ pub enum Error {
     JournalInputMismatch = 75,
     /// The admin registers an `image_id` twice.
     ImageAlreadyRegistered = 76,
+    /// `resolve_challenge` by re-execution consensus on a provable submission,
+    /// before a proof has had one challenge window from the challenge's opening.
+    ProofPeriodOpen = 77,
     // Marketplace escrow errors.
     EscrowNotFound = 60,
 
