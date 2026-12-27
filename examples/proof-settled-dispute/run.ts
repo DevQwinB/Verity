@@ -23,6 +23,11 @@ const GATE: string = net.escrow_gate_v2_contract_id;
 const ESCROW: string = net.example_marketplace_escrow_contract_id;
 const XLM: string = net.bond_asset_sac_address;
 
+// The contracts in deployments/testnet-v2.json are older than two arguments: the program an
+// escrow pins (#691) and the account paid for a proof (#687). deploy.ts records the prover's
+// share, so a deployment that has it takes both.
+const OLDER = net.prover_reward_bps === undefined;
+
 const ONE = 10_000_000n;
 const JOB = 100n * ONE;
 const DEPOSIT = 5n * ONE;
@@ -56,7 +61,8 @@ async function disputedJob(agent: Keypair, claim: { value: string; output_hash: 
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 86_400);
   const locked = await send(
     buyer, ESCROW, "create_escrow",
-    address(buyer), address(agent), contract(XLM), i128(JOB), i128(JOB), hex(proof.input_hash), u64(deadline),
+    address(buyer), address(agent), contract(XLM), i128(JOB), i128(JOB), hex(proof.input_hash),
+    ...(OLDER ? [] : [hex(proof.image_id)]), u64(deadline),
   );
   const escrowId = locked.value as bigint;
   record("buyer locks the pay for one valuation", true, xlm(JOB), locked);
@@ -75,9 +81,7 @@ async function disputedJob(agent: Keypair, claim: { value: string; output_hash: 
   return { id, escrowId };
 }
 
-// A gate built since #687 also takes the account to pay for the proof. The one in
-// deployments/testnet-v2.json is older and takes three arguments.
-const prover = net.prover_reward_bps === undefined ? [] : [address(watcher)];
+const prover = OLDER ? [] : [address(watcher)];
 const settleArgs = (id: bigint, seal: string, journal: string) => [u64(id), hex(seal), hex(journal), ...prover];
 const altered = (h: string) => h.slice(0, -2) + (parseInt(h.slice(-2), 16) ^ 1).toString(16).padStart(2, "0");
 

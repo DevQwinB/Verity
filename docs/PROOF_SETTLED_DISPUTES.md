@@ -9,7 +9,8 @@ runs disputes on them. The dashboard and the API still use v1.
 **The testnet run used an earlier commit**, [`e2c91ea`](https://github.com/DevQwinB/Verity/commit/e2c91ea17cf36f1ee42c70653b84be8dd55af4e4)
 of 24 December 2026: building it again gives the gate's `wasm_sha256` in that file.
 Merged since, and so not in the deployed gate: the prover's share (#503), the proof
-period (#509), `challenge_with_proof` (#507) and `get_proof` (#500). This document
+period (#509), `challenge_with_proof` (#507) and `get_proof` (#500). The example
+escrow there is older too: it cannot pin a task program (#505). This document
 describes the source on `main`, which has not been deployed.
 
 ## Summary

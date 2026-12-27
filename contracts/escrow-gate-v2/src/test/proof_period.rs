@@ -228,6 +228,7 @@ fn the_longest_dispute_ends_inside_the_refund_grace_and_the_ttl() {
         &(1000 * XLM),
         &(1000 * XLM),
         &None,
+        &None,
         &(submitted + 1),
     );
     let id = w.client.submit(

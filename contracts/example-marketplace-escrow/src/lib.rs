@@ -67,6 +67,10 @@ pub struct EscrowRecord {
     /// submission records, when the poster pinned one. `None` accepts any
     /// input, for a poster who does not know it in advance.
     pub input_hash: Option<BytesN<32>>,
+    /// The task program the work must be done by, as the RISC Zero `image_id`
+    /// an EscrowGate v2 submission commits to, when the poster pinned one.
+    /// `None` accepts any submission, with or without a program.
+    pub image_id: Option<BytesN<32>>,
     /// A ledger timestamp after which the poster may reclaim the funds with
     /// `refund_expired()` if the payee never delivered.
     pub deadline: u64,
@@ -130,6 +134,15 @@ impl ExampleMarketplaceEscrow {
     /// `release()` then refuses a submission whose `input_hash` differs, even
     /// one that verified. `None` accepts any input.
     ///
+    /// `image_id`, when set, pins the task program the same way: `release()`
+    /// then refuses a submission that committed another program, or none. With
+    /// one pinned, a dispute over the work can be settled by a proof of that
+    /// program. It does not mean the payout waits for a proof: an unchallenged
+    /// submission is still paid optimistically. Pin one only if the gate is an
+    /// EscrowGate v2. v1 has no `get_image_id`, so every `release()` would fail
+    /// and the poster could only wait for `refund_expired()`. `None` works
+    /// with either gate.
+    ///
     /// `deadline` is a ledger timestamp after which the payee has no promise
     /// of payment: the poster may reclaim the escrow with `refund_expired()`
     /// once the grace period after it has passed. It must be in the future.
@@ -142,6 +155,7 @@ impl ExampleMarketplaceEscrow {
         amount: i128,
         escrow_value: i128,
         input_hash: Option<BytesN<32>>,
+        image_id: Option<BytesN<32>>,
         deadline: u64,
     ) -> Result<u64, Error> {
         poster.require_auth();
@@ -179,6 +193,7 @@ impl ExampleMarketplaceEscrow {
                 amount,
                 escrow_value,
                 input_hash: input_hash.clone(),
+                image_id: image_id.clone(),
                 deadline,
                 released: false,
             },
@@ -193,6 +208,7 @@ impl ExampleMarketplaceEscrow {
             amount,
             escrow_value,
             input_hash,
+            image_id,
         }
         .publish(&e);
         Ok(id)
@@ -245,6 +261,20 @@ impl ExampleMarketplaceEscrow {
         if let Some(pinned) = &rec.input_hash {
             if *pinned != submission.input_hash {
                 return Err(Error::EscrowInputMismatch);
+            }
+        }
+        // Likewise a pinned program must be the one the submission committed
+        // to. EscrowGate v2 keeps it outside SubmissionRecord. Only a pinned
+        // escrow asks, so an unpinned one still works against a v1 gate, which
+        // has no such function.
+        if let Some(pinned) = &rec.image_id {
+            let committed: Option<BytesN<32>> = e.invoke_contract(
+                &gate,
+                &soroban_sdk::Symbol::new(&e, "get_image_id"),
+                soroban_sdk::vec![&e, soroban_sdk::IntoVal::into_val(&submission_id, &e)],
+            );
+            if committed.as_ref() != Some(pinned) {
+                return Err(Error::EscrowImageMismatch);
             }
         }
 
