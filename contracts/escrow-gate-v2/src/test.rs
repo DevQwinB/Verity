@@ -11,12 +11,24 @@ use soroban_sdk::{
 use verity_common::{ConfigRecord, Error, Resolution, ResolutionMethod, TaskType, Verdict};
 use zk_verifier_registry::{ZkVerifierRegistry, ZkVerifierRegistryClient};
 
+/// Opening and proving a challenge in one call (#507).
+mod challenge_with_proof;
+/// What each way of settling costs on chain (#504).
+mod cost_report;
 /// A stand-in RISC Zero verifier with the real interface (#490).
 pub(crate) mod mock_verifier;
+/// Every way a dispute proof can be right or wrong (#501).
+mod proof_disputes;
+/// A vote cannot shut the door on a proof (#509).
+mod proof_period;
+/// What is kept and published about a proof that settled a challenge (#500).
+mod proof_record;
 /// Settling a challenge with a proof (#508).
 mod proof_settlement;
 /// Every token is accounted for, whatever the order of votes and proofs (#515).
 mod proptest_lifecycle;
+/// The verdict follows the proven output hash, whatever the hashes (#506).
+mod proptest_proof;
 /// The same, with the real verifier wasm and real proofs (#510).
 mod real_proof;
 
@@ -984,15 +996,6 @@ mod task_programs {
 
         assert_eq!(w.client.get_image_id(&submission), Some(id));
         assert!(w.client.get_submission(&submission).is_some());
-    }
-
-    #[test]
-    #[ignore = "needs the proof-settlement path, which lands later in the v2 chain"]
-    fn a_dispute_on_a_retired_program_still_settles_by_proof() {
-        // TODO(#496): once v2 can settle a challenge by proof, submit with a
-        // registered program, challenge, retire the program, then settle by
-        // proof and assert the verdict. The proof path must read the
-        // submission's committed image_id (get_image_id), never the live list.
     }
 }
 

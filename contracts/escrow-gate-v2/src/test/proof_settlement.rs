@@ -7,9 +7,9 @@ use soroban_sdk::{symbol_short, Bytes};
 
 const ESCROW: i128 = 1000 * XLM;
 const AGENT_BOND: i128 = 50 * XLM;
-const CHALLENGE_BOND: i128 = 50 * XLM;
-const INPUT: [u8; 32] = [2u8; 32];
-const CLAIM: [u8; 32] = [3u8; 32];
+pub(super) const CHALLENGE_BOND: i128 = 50 * XLM;
+pub(super) const INPUT: [u8; 32] = [2u8; 32];
+pub(super) const CLAIM: [u8; 32] = [3u8; 32];
 
 /// A challenged submission, and everyone whose balance a settlement moves.
 pub(super) struct Dispute<'a> {
@@ -40,6 +40,31 @@ pub(super) fn dispute_in<'a>(
     input: [u8; 32],
     claim: [u8; 32],
 ) -> Dispute<'a> {
+    let d = unchallenged_in(w, verifier, image_id, input, claim);
+    d.w.client
+        .open_challenge(&d.challenger, &d.id, &CHALLENGE_BOND);
+    d
+}
+
+/// The same, with the challenger funded but the challenge not opened yet.
+pub(super) fn unchallenged<'a>(
+    e: &'a Env,
+    verifier: &Address,
+    image_id: Option<[u8; 32]>,
+    input: [u8; 32],
+    claim: [u8; 32],
+) -> Dispute<'a> {
+    unchallenged_in(setup(e), verifier, image_id, input, claim)
+}
+
+/// [`unchallenged`], on a gate the test set up itself.
+pub(super) fn unchallenged_in<'a>(
+    w: World<'a>,
+    verifier: &Address,
+    image_id: Option<[u8; 32]>,
+    input: [u8; 32],
+    claim: [u8; 32],
+) -> Dispute<'a> {
     let e = &w.e.clone();
     w.registry.deregister_verifier(&w.admin, &RISC0_GROTH16);
     w.registry
@@ -62,7 +87,6 @@ pub(super) fn dispute_in<'a>(
         &AGENT_BOND,
         &image_id,
     );
-    w.client.open_challenge(&challenger, &id, &CHALLENGE_BOND);
     Dispute {
         w,
         id,
@@ -85,7 +109,7 @@ impl Dispute<'_> {
         }
     }
 
-    fn balances(&self) -> [i128; 4] {
+    pub fn balances(&self) -> [i128; 4] {
         let treasury = self.w.client.get_treasury().unwrap();
         [
             &self.agent,
@@ -119,23 +143,25 @@ impl Dispute<'_> {
         assert_eq!(self.balances(), [100 * XLM, 0, 0, 0]);
     }
 
+    /// Every record and balance a settlement could change.
+    pub fn state(&self) -> std::string::String {
+        std::format!(
+            "{:?} {:?} {:?}",
+            self.w.client.get_submission(&self.id),
+            self.w.client.get_challenge(&self.id),
+            self.balances(),
+        )
+    }
+
     /// `settle` refuses with `err`, and leaves every record and balance alone.
     pub fn assert_refused(&self, seal: &Bytes, journal: &Bytes, err: Error) {
-        let state = || {
-            std::format!(
-                "{:?} {:?} {:?}",
-                self.w.client.get_submission(&self.id),
-                self.w.client.get_challenge(&self.id),
-                self.balances(),
-            )
-        };
-        let before = state();
+        let before = self.state();
         assert_eq!(self.settle(seal, journal), Err(err));
-        assert_eq!(state(), before);
+        assert_eq!(self.state(), before);
     }
 }
 
-const IMAGE: [u8; 32] = [7u8; 32];
+pub(super) const IMAGE: [u8; 32] = [7u8; 32];
 
 fn mock_dispute(e: &Env) -> Dispute<'_> {
     let verifier = e.register(MockRiscZeroVerifier, ());
@@ -150,7 +176,7 @@ pub(super) fn proof(e: &Env, input: [u8; 32], output: [u8; 32]) -> (Bytes, Bytes
     (seal_for(e, &journal), journal)
 }
 
-fn seal_for(e: &Env, journal: &Bytes) -> Bytes {
+pub(super) fn seal_for(e: &Env, journal: &Bytes) -> Bytes {
     let digest = crate::journal::digest(e, journal);
     valid_seal(e, &BytesN::from_array(e, &IMAGE), &digest)
 }
@@ -242,6 +268,26 @@ fn an_expired_challenge_cannot_be_settled_by_a_late_proof() {
     e.ledger().set_timestamp(e.ledger().timestamp() + 3601);
     assert_eq!(d.w.client.finalize(&d.id), Verdict::ExpiredUnverified);
     d.assert_refused(&seal, &journal, Error::ChallengeAlreadyResolved);
+}
+
+/// The proof is checked against the program committed at submit, never against
+/// the live list of programs (#496).
+#[test]
+fn a_dispute_on_a_retired_program_still_settles_by_proof() {
+    for (output, verdict) in [([4u8; 32], Verdict::Slashed), (CLAIM, Verdict::Verified)] {
+        let e = Env::default();
+        let d = mock_dispute(&e);
+        let image_id = BytesN::from_array(&e, &IMAGE);
+        d.w.client.retire_task_program(&d.w.admin, &image_id);
+        assert!(!d.w.client.is_task_program(&image_id));
+
+        let (seal, journal) = proof(&e, INPUT, output);
+        assert_eq!(d.settle(&seal, &journal), Ok(verdict));
+        match verdict {
+            Verdict::Slashed => d.assert_agent_slashed(),
+            _ => d.assert_agent_verified(),
+        }
+    }
 }
 
 #[test]

@@ -129,6 +129,8 @@ fn a_consensus_settlement_pays_no_prover() {
         d.w.client
             .attest_replay(&rex, &d.id, &BytesN::from_array(&e, &OTHER), &false);
     }
+    // A consensus has to leave the proof period to a proof (#509).
+    e.ledger().set_timestamp(e.ledger().timestamp() + 3601);
     d.w.client
         .resolve_challenge(&d.id, &ResolutionMethod::ReexecutionConsensus);
     d.w.client.finalize(&d.id);

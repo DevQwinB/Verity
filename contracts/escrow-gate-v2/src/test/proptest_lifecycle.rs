@@ -19,9 +19,8 @@
 //!   output, a seal the verifier rejects, or a valid proof about another input;
 //! - `RetireTaskProgram`.
 //!
-//! Not covered, because they have not landed: `challenge_with_proof` (#507),
-//! `get_proof` (#500) and the proof period (#509, see
-//! [`CONSENSUS_WAITS_FOR_WINDOW`]).
+//! Not covered, because they landed after this test was written:
+//! `challenge_with_proof` (#507) and `get_proof` (#500).
 //!
 //! # Invariants, checked after every step
 //!
@@ -42,8 +41,8 @@
 //!    provable, challenged and not finalized. A submission settled by one, and no
 //!    other, has `resolution_method == ZkProof`, and keeps what was proven against
 //!    which program: its challenge record, `image_id` and verifier.
-//! 7. No consensus finalizes a provable submission before its window ends. Off until
-//!    #509: see [`CONSENSUS_WAITS_FOR_WINDOW`].
+//! 7. No consensus finalizes a provable submission before its window ends or, once it
+//!    is challenged, before the proof period does (#509).
 //!
 //! 64 cases by default, and the test fails if any proof action never ran in them.
 //! For a deep run:
@@ -68,11 +67,6 @@ use zk_verifier_registry::{ZkVerifierRegistry, ZkVerifierRegistryClient};
 
 /// The share of a forfeited bond paid to whoever sent the settling proof (#503).
 const PROVER_REWARD_BPS: u32 = 700;
-
-/// Whether invariant 7 is checked. The contract does not keep it yet: a consensus
-/// still settles a provable submission early, as in v1. #509 changes that, and
-/// `consensus_waits_for_the_window_is_up_to_date` then fails until this is `true`.
-const CONSENSUS_WAITS_FOR_WINDOW: bool = false;
 
 const XLM: i128 = 10_000_000;
 const FUNDS: i128 = 1_000_000 * XLM;
@@ -101,7 +95,7 @@ fn base_config() -> ConfigRecord {
 
 /// Cases from `PROPTEST_CASES`, 64 when it is unset. `with_cases` alone
 /// would ignore the variable.
-fn cases() -> u32 {
+pub(super) fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -286,6 +280,7 @@ struct SubState {
     bond: i128,
     challenge_bond: Option<i128>,
     challenge: Option<(Resolution, ResolutionMethod)>,
+    challenged_at: Option<u64>,
     image_id: Option<[u8; 32]>,
     has_verifier: bool,
     match_votes: u32,
@@ -552,6 +547,7 @@ impl Run {
                         bond: r.bond_amount,
                         // Only an unfinalized submission still holds a challenge bond.
                         challenge_bond: challenge.as_ref().filter(|_| !r.finalized).map(|c| c.bond),
+                        challenged_at: challenge.as_ref().map(|c| c.opened_at),
                         challenge: challenge.map(|c| (c.resolution, c.resolution_method)),
                         image_id: storage::get_image_id(e, id).map(|i| i.to_array()),
                         has_verifier: storage::get_proof_verifier(e, id).is_some(),
@@ -870,14 +866,13 @@ fn check(step: usize, action: &Action, ok: bool, before: &Observed, after: &Obse
                 a.id,
                 a.method
             );
-            // 7. A proof has the whole window to contradict the voters.
-            if CONSENSUS_WAITS_FOR_WINDOW
-                && a.image_id.is_some()
-                && a.method == ResolutionMethod::ReexecutionConsensus
-            {
+            // 7. A proof has the whole window, and a whole proof period once
+            // there is a challenge, to contradict the voters.
+            if a.image_id.is_some() && a.method == ResolutionMethod::ReexecutionConsensus {
+                let proofs_until = a.challenged_at.map_or(window_end, |t| t + a.window_s);
                 assert!(
-                    after.now >= window_end,
-                    "{}: a consensus finalized provable submission {} before its window ended",
+                    after.now >= proofs_until,
+                    "{}: a consensus finalized provable submission {} before a proof had its time",
                     at(),
                     a.id
                 );
@@ -1159,7 +1154,15 @@ fn run_lifecycle(
         &before,
         &run,
     );
-    for (step, action) in actions.iter().enumerate() {
+    // Then every window and proof period ends, and whatever the votes left behind
+    // is settled. Without this a consensus on a provable submission, which has to
+    // wait (#509), would hardly ever settle one.
+    let settle_all = std::iter::once(Action::Advance { secs: 7200 }).chain(
+        (8..8 + max_subs as u8)
+            .flat_map(|sub| [Action::Resolve { sub, zk: false }, Action::Finalize { sub }]),
+    );
+    for (step, action) in actions.into_iter().chain(settle_all).enumerate() {
+        let action = &action;
         run.disputed = before
             .subs
             .iter()
@@ -1232,26 +1235,4 @@ fn proptest_lifecycle_every_token_is_accounted_for_with_proofs() {
             assert!(seen.contains_key(what), "never happened: {what}: {seen:?}");
         }
     }
-}
-
-/// Fails once #509 lands, so that invariant 7 gets switched on.
-#[test]
-fn consensus_waits_for_the_window_is_up_to_date() {
-    let mut run = Run::new(&[100, 100, 100], 1);
-    assert!(run.submit(0, 500, 1000, Some(PROGRAMS[0])));
-    for rex in 0..3 {
-        assert!(run.apply(&Action::Attest {
-            rex,
-            sub: 8,
-            matched: true,
-            honest_hash: true,
-            as_agent: false,
-        }));
-    }
-    run.apply(&Action::Finalize { sub: 8 });
-    let waits = !run.observe(None, None).subs[0].finalized;
-    assert_eq!(
-        CONSENSUS_WAITS_FOR_WINDOW, waits,
-        "set CONSENSUS_WAITS_FOR_WINDOW to {waits}"
-    );
 }

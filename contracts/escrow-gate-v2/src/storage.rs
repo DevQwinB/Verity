@@ -48,15 +48,40 @@ pub enum DataKey {
     /// every integrator that decodes it, stays as it is. Written once by
     /// `submit` and never again.
     ImageId(u64),
+    /// The proof that settled a submission's challenge (#500). Written once, by
+    /// the call that settles it, and absent for every other submission.
+    Proof(u64),
     /// A reviewed task program new submissions may commit to (#496): `true`
     /// while active, `false` once retired. Absent means never registered.
     TaskProgram(BytesN<32>),
 }
 
+/// What a proof established when it settled a challenge (#500). It holds
+/// everything needed to explain the verdict without reading the transaction
+/// that carried the proof.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofRecord {
+    /// The task program that was proven, committed at `submit`.
+    pub image_id: BytesN<32>,
+    /// SHA-256 of the journal bytes, which is what the verifier checked.
+    pub journal_digest: BytesN<32>,
+    /// The output the program really gives. All zeroes means "no output".
+    pub proven_output_hash: BytesN<32>,
+    /// The output the agent claimed.
+    pub claimed_output_hash: BytesN<32>,
+    /// The verifier contract that accepted the proof, frozen at `submit`.
+    pub verifier: Address,
+    /// Whether the challenge was upheld: true exactly when the two hashes differ.
+    pub upheld: bool,
+    /// The ledger timestamp of the settlement.
+    pub verified_at: u64,
+}
+
 // Persistent entries are extended generously on every touch so a submission
 // sitting mid-challenge for days doesn't get archived out from under finalize().
 const BUMP_THRESHOLD: u32 = 100_000;
-const BUMP_TO: u32 = 500_000;
+pub const BUMP_TO: u32 = 500_000;
 
 fn extend(e: &Env, key: &DataKey) {
     e.storage()
@@ -145,6 +170,16 @@ pub fn get_prover_reward_bps(e: &Env, id: u64) -> Option<u32> {
 pub fn set_prover_reward_bps(e: &Env, id: u64, bps: u32) {
     let key = DataKey::ProverRewardBps(id);
     e.storage().persistent().set(&key, &bps);
+    extend(e, &key);
+}
+
+pub fn get_proof(e: &Env, id: u64) -> Option<ProofRecord> {
+    e.storage().persistent().get(&DataKey::Proof(id))
+}
+
+pub fn set_proof(e: &Env, id: u64, proof: &ProofRecord) {
+    let key = DataKey::Proof(id);
+    e.storage().persistent().set(&key, proof);
     extend(e, &key);
 }
 
