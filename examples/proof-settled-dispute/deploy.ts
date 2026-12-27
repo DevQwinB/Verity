@@ -86,6 +86,8 @@ const gate = await deploy("escrow_gate_v2", `${BUILT}/escrow_gate_v2.wasm`, [
   config,
   new Address(registry).toScVal(),
   nativeToScVal(PROVER_REWARD_BPS, { type: "u32" }),
+  // Votes need no ML-DSA signature.
+  nativeToScVal(false),
 ]);
 const escrow = await deploy("example_marketplace_escrow", `${BUILT}/example_marketplace_escrow.wasm`, [
   new Address(gate).toScVal(),

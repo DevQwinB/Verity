@@ -1756,6 +1756,7 @@ mod task_program {
                 default_config(),
                 registry,
                 0u32,
+                false,
             ),
         );
         let gate = EscrowGateV2Client::new(&e, &gate);

@@ -344,6 +344,7 @@ impl Run {
                 base_config(),
                 registry,
                 PROVER_REWARD_BPS,
+                false,
             ),
         );
         let actors = |n: usize| -> Vec<Address> {

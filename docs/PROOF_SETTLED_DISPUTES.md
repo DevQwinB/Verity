@@ -9,9 +9,10 @@ runs disputes on them. The dashboard and the API still use v1.
 **The testnet run used an earlier commit**, [`e2c91ea`](https://github.com/DevQwinB/Verity/commit/e2c91ea17cf36f1ee42c70653b84be8dd55af4e4)
 of 24 December 2026: building it again gives the gate's `wasm_sha256` in that file.
 Merged since, and so not in the deployed gate: the prover's share (#503), the proof
-period (#509), `challenge_with_proof` (#507) and `get_proof` (#500). The example
-escrow there is older too: it cannot pin a task program (#505). This document
-describes the source on `main`, which has not been deployed.
+period (#509), `challenge_with_proof` (#507), `get_proof` (#500) and
+ML-DSA-signed votes (#513). The example escrow there is older too: it cannot pin a
+task program (#505). This document describes the source on `main`, which has not
+been deployed.
 
 ## Summary
 
@@ -54,6 +55,7 @@ response, stay optimistic (see [Trust assumptions and limits](#8-trust-assumptio
 | Case matrix | honest, wrong-output, wrong-input, wrong-program and garbage proofs | merged: #647 (#501) |
 | A proof overrules the votes | `ProofPeriodOpen` (77), and the timing in [§2](#2-flow) | merged: #694 (#509) |
 | Challenge and settle in one call | `challenge_with_proof(challenger, submission_id, bond, seal, journal) -> Result<Verdict, Error>` | merged: #693 (#507) |
+| ML-DSA-signed votes, beside the proof path | `register_pq_key`, `attest_replay_signed`, `__constructor(…, require_pq_votes)`, `get_require_pq_votes()`; the signed message is specified in `src/pq.rs` | merged: #695 (#513) |
 
 ## 1. Problem and claim
 

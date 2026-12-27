@@ -17,6 +17,8 @@ mod challenge_with_proof;
 mod cost_report;
 /// A stand-in RISC Zero verifier with the real interface (#490).
 pub(crate) mod mock_verifier;
+/// Votes signed with ML-DSA (#513).
+mod pq_votes;
 /// Every way a dispute proof can be right or wrong (#501).
 mod proof_disputes;
 /// A vote cannot shut the door on a proof (#509).
@@ -71,11 +73,20 @@ fn setup(e: &Env) -> World<'_> {
 }
 
 fn setup_with(e: &Env, config: ConfigRecord) -> World<'_> {
-    setup_paying(e, config, 0)
+    setup_gate(e, config, 0, false)
 }
 
 /// A gate that pays provers `prover_reward_bps` of a forfeited bond (#503).
 fn setup_paying(e: &Env, config: ConfigRecord, prover_reward_bps: u32) -> World<'_> {
+    setup_gate(e, config, prover_reward_bps, false)
+}
+
+fn setup_gate(
+    e: &Env,
+    config: ConfigRecord,
+    prover_reward_bps: u32,
+    require_pq_votes: bool,
+) -> World<'_> {
     e.mock_all_auths();
     let admin = Address::generate(e);
     let sac = e.register_stellar_asset_contract_v2(admin.clone());
@@ -95,6 +106,7 @@ fn setup_paying(e: &Env, config: ConfigRecord, prover_reward_bps: u32) -> World<
             config,
             registry_id,
             prover_reward_bps,
+            require_pq_votes,
         ),
     );
     let client = EscrowGateV2Client::new(e, &id);
@@ -149,6 +161,7 @@ fn get_bond_asset_returns_the_token_the_gate_was_deployed_with() {
             default_config(),
             w.registry.address.clone(),
             0u32,
+            false,
         ),
     );
     let second = EscrowGateV2Client::new(&e, &id);
@@ -613,6 +626,7 @@ mod proof_verifier {
                 default_config(),
                 not_a_contract,
                 0u32,
+                false,
             ),
         );
         let gate = EscrowGateV2Client::new(&e, &id);
