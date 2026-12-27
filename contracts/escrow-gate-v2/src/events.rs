@@ -95,6 +95,21 @@ pub struct ChallengeResolved {
     pub method: ResolutionMethod,
 }
 
+/// A proof settled the challenge (#500), published just before
+/// `ChallengeResolved`. The challenge is upheld exactly when the two output
+/// hashes differ. `get_proof` returns the same facts, with the verifier and time.
+#[contractevent]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChallengeProven {
+    #[topic]
+    pub submission_id: u64,
+    pub image_id: BytesN<32>,
+    pub journal_digest: BytesN<32>,
+    pub proven_output_hash: BytesN<32>,
+    pub claimed_output_hash: BytesN<32>,
+    pub upheld: bool,
+}
+
 /// The challenge lapsed with no resolution: no quorum reached a consensus in
 /// the window after it was opened, and both bonds were returned. `finalize`
 /// publishes it, because nothing else closes such a challenge.
@@ -134,8 +149,9 @@ pub struct AttestationLockReleased {
 
 /// What finalize() paid out of the submission's bonds, published once even
 /// when some amounts are zero. `to_treasury` goes to the treasury address.
-/// A share set aside for winning voters is in none of the three; it leaves
-/// the contract later and is reported by VoterRewarded.
+/// A share set aside for winning voters is in none of them; it leaves
+/// the contract later and is reported by VoterRewarded. `to_prover` is the
+/// amount ProverRewarded names, so the four add up to what left the contract.
 #[contractevent]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BondSettled {
@@ -144,6 +160,18 @@ pub struct BondSettled {
     pub to_agent: i128,
     pub to_challenger: i128,
     pub to_treasury: i128,
+    pub to_prover: i128,
+}
+
+/// The account named with a settling proof was paid its share of the bond the
+/// proof forfeited (#503). Not published when the share is zero.
+#[contractevent]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProverRewarded {
+    #[topic]
+    pub submission_id: u64,
+    pub prover: Address,
+    pub amount: i128,
 }
 
 #[contractevent]

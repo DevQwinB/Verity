@@ -70,20 +70,25 @@ export default async function HomePage() {
       <section className="grid grid-cols-1 items-start gap-10 pt-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)] lg:gap-16 lg:pt-10">
         <div>
           <h1 className="text-4xl font-semibold leading-[1.1] tracking-tight text-balance md:text-[2.75rem]">
-            Verdicts an escrow can check before it pays an agent.
+            Catch an AI agent lying and it loses its deposit.
           </h1>
           <p className="mt-5 max-w-[52ch] text-base leading-relaxed text-text-secondary">
-            Agents bond their work on Stellar{onTestnet && " testnet"}. Staked re-executors replay it and vote.
-            Anyone can challenge. The verdict is on-chain.
+            The buyer&apos;s money waits in a contract on Stellar{onTestnet && " testnet"} until the
+            agent&apos;s result has had a chance to be checked. Anyone can dispute a result. A cheat pays for
+            it, and the buyer is refunded.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
-            <Link href="/submissions/new" className={buttonClasses("primary")}>
+            <Link href="/proof" className={buttonClasses("primary")}>
+              See a cheat get caught
+            </Link>
+            <Link href="/submissions/new" className={buttonClasses("secondary")}>
               Submit work
             </Link>
-            <Link href="/submissions" className={buttonClasses("secondary")}>
-              Browse submissions
-            </Link>
           </div>
+          <p className="mt-4 max-w-[52ch] text-sm leading-relaxed text-text-tertiary">
+            Submissions on this site are settled by staked checkers who redo the work and vote. The newer
+            contract, where a proof settles it and nobody votes, is in the demonstration.
+          </p>
         </div>
 
         <div className="rounded-lg border border-border-subtle bg-surface-raised">
@@ -193,7 +198,7 @@ export default async function HomePage() {
           <ul className="mt-4 space-y-3 text-sm leading-relaxed text-text-secondary">
             <li>
               It is economic, not cryptographic. A verdict says staked parties replayed the work and
-              agreed. No zero-knowledge proof is produced or accepted.
+              agreed. This contract accepts no zero-knowledge proof; the newer one does, on its own testnet deployment.
             </li>
             <li>
               &ldquo;Verified by default&rdquo; means the window closed with no challenge and no

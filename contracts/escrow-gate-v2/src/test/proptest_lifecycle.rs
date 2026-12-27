@@ -19,16 +19,15 @@
 //!   output, a seal the verifier rejects, or a valid proof about another input;
 //! - `RetireTaskProgram`.
 //!
-//! Not covered, because they have not landed: `challenge_with_proof` (#507), a reward
-//! for the prover (#503, see [`PROVER_REWARD_BPS`]), `get_proof` (#500) and the proof
-//! period (#509, see [`CONSENSUS_WAITS_FOR_WINDOW`]).
+//! Not covered, because they landed after this test was written:
+//! `challenge_with_proof` (#507) and `get_proof` (#500).
 //!
 //! # Invariants, checked after every step
 //!
 //! 1. Conservation: the gate's token balance is exactly every re-executor's stake,
 //!    plus the bonds of every unfinalized submission, plus what every reward pool
 //!    still holds. A settlement by proof pays both bonds out in full, to exactly who
-//!    the verdict says, and sets nothing aside.
+//!    the verdict says and the prover its share (#503), and sets nothing aside.
 //! 2. Finality: a finalized submission's verdict, method and challenge record never
 //!    change, and a later `finalize` moves no tokens. The snapshotted config and the
 //!    committed program never change, even once that program is retired.
@@ -42,8 +41,8 @@
 //!    provable, challenged and not finalized. A submission settled by one, and no
 //!    other, has `resolution_method == ZkProof`, and keeps what was proven against
 //!    which program: its challenge record, `image_id` and verifier.
-//! 7. No consensus finalizes a provable submission before its window ends. Off until
-//!    #509: see [`CONSENSUS_WAITS_FOR_WINDOW`].
+//! 7. No consensus finalizes a provable submission before its window ends or, once it
+//!    is challenged, before the proof period does (#509).
 //!
 //! 64 cases by default, and the test fails if any proof action never ran in them.
 //! For a deep run:
@@ -66,15 +65,8 @@ use std::{cell::RefCell, collections::BTreeMap};
 use verity_common::{ConfigRecord, Resolution, ResolutionMethod, TaskType, Verdict};
 use zk_verifier_registry::{ZkVerifierRegistry, ZkVerifierRegistryClient};
 
-/// The share of a forfeited bond paid to whoever sent the settling proof. Nobody is
-/// paid one yet; #503 adds it, and this then has to be the share its gate is
-/// deployed with.
-const PROVER_REWARD_BPS: i128 = 0;
-
-/// Whether invariant 7 is checked. The contract does not keep it yet: a consensus
-/// still settles a provable submission early, as in v1. #509 changes that, and
-/// `consensus_waits_for_the_window_is_up_to_date` then fails until this is `true`.
-const CONSENSUS_WAITS_FOR_WINDOW: bool = false;
+/// The share of a forfeited bond paid to whoever sent the settling proof (#503).
+const PROVER_REWARD_BPS: u32 = 700;
 
 const XLM: i128 = 10_000_000;
 const FUNDS: i128 = 1_000_000 * XLM;
@@ -103,7 +95,7 @@ fn base_config() -> ConfigRecord {
 
 /// Cases from `PROPTEST_CASES`, 64 when it is unset. `with_cases` alone
 /// would ignore the variable.
-fn cases() -> u32 {
+pub(super) fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -288,6 +280,7 @@ struct SubState {
     bond: i128,
     challenge_bond: Option<i128>,
     challenge: Option<(Resolution, ResolutionMethod)>,
+    challenged_at: Option<u64>,
     image_id: Option<[u8; 32]>,
     has_verifier: bool,
     match_votes: u32,
@@ -314,6 +307,8 @@ struct Run {
     gate: Address,
     token: Address,
     treasury: Address,
+    /// Named with every proof.
+    prover: Address,
     rexes: Vec<Address>,
     agents: Vec<Address>,
     challengers: Vec<Address>,
@@ -343,7 +338,13 @@ impl Run {
         );
         let gate = e.register(
             EscrowGateV2,
-            (admin.clone(), sac.address(), base_config(), registry),
+            (
+                admin.clone(),
+                sac.address(),
+                base_config(),
+                registry,
+                PROVER_REWARD_BPS,
+            ),
         );
         let actors = |n: usize| -> Vec<Address> {
             (0..n)
@@ -363,6 +364,7 @@ impl Run {
             token: sac.address(),
             // The constructor makes the admin the treasury.
             treasury: admin,
+            prover: Address::generate(&e),
             rexes,
             agents,
             challengers,
@@ -473,15 +475,17 @@ impl Run {
         (seal, journal)
     }
 
-    /// The balances a settlement of `id` can pay into: agent, challenger, treasury.
+    /// The balances a settlement of `id` can pay into: agent, challenger, treasury,
+    /// prover.
     /// The challenger's is 0 when there is none.
-    fn payees(&self, id: u64) -> [i128; 3] {
+    fn payees(&self, id: u64) -> [i128; 4] {
         let token = token::Client::new(&self.e, &self.token);
         let c = self.client();
         [
             c.get_submission(&id).map(|s| s.agent),
             c.get_challenge(&id).map(|c| c.challenger),
             Some(self.treasury.clone()),
+            Some(self.prover.clone()),
         ]
         .map(|who| who.map_or(0, |who| token.balance(&who)))
     }
@@ -543,6 +547,7 @@ impl Run {
                         bond: r.bond_amount,
                         // Only an unfinalized submission still holds a challenge bond.
                         challenge_bond: challenge.as_ref().filter(|_| !r.finalized).map(|c| c.bond),
+                        challenged_at: challenge.as_ref().map(|c| c.opened_at),
                         challenge: challenge.map(|c| (c.resolution, c.resolution_method)),
                         image_id: storage::get_image_id(e, id).map(|i| i.to_array()),
                         has_verifier: storage::get_proof_verifier(e, id).is_some(),
@@ -604,7 +609,7 @@ impl Run {
             Action::ResolveWithProof { sub, proof } => {
                 let id = self.proof_sub(sub);
                 let (seal, journal) = self.prove(id, proof);
-                c.try_resolve_challenge_with_proof(&id, &seal, &journal)
+                c.try_resolve_challenge_with_proof(&id, &seal, &journal, &self.prover)
                     .is_ok()
             }
             Action::RetireTaskProgram { program } => {
@@ -861,14 +866,13 @@ fn check(step: usize, action: &Action, ok: bool, before: &Observed, after: &Obse
                 a.id,
                 a.method
             );
-            // 7. A proof has the whole window to contradict the voters.
-            if CONSENSUS_WAITS_FOR_WINDOW
-                && a.image_id.is_some()
-                && a.method == ResolutionMethod::ReexecutionConsensus
-            {
+            // 7. A proof has the whole window, and a whole proof period once
+            // there is a challenge, to contradict the voters.
+            if a.image_id.is_some() && a.method == ResolutionMethod::ReexecutionConsensus {
+                let proofs_until = a.challenged_at.map_or(window_end, |t| t + a.window_s);
                 assert!(
-                    after.now >= window_end,
-                    "{}: a consensus finalized provable submission {} before its window ended",
+                    after.now >= proofs_until,
+                    "{}: a consensus finalized provable submission {} before a proof had its time",
                     at(),
                     a.id
                 );
@@ -992,8 +996,8 @@ fn check(step: usize, action: &Action, ok: bool, before: &Observed, after: &Obse
 }
 
 /// Invariants 1 and 6 for one `ResolveWithProof`: whether it had to be accepted, and
-/// where every token then went. `paid` is what the agent, the challenger and the
-/// treasury each received.
+/// where every token then went. `paid` is what the agent, the challenger, the
+/// treasury and the prover each received.
 fn check_proof(
     at: &str,
     proof: Proof,
@@ -1001,7 +1005,7 @@ fn check_proof(
     before: &Observed,
     after: &Observed,
     id: u64,
-    paid: [i128; 3],
+    paid: [i128; 4],
 ) {
     let find = |o: &Observed| o.subs.iter().find(|s| s.id == id).cloned();
     let settles = match find(before) {
@@ -1021,21 +1025,22 @@ fn check_proof(
 
     let (bond, challenge_bond) = (b.bond, b.challenge_bond.unwrap());
     let share = |amount: i128, bps: i128| amount * bps / 10_000;
-    let (to, prover) = if verdict == Verdict::Verified {
-        let prover = share(challenge_bond, PROVER_REWARD_BPS);
-        ([bond + challenge_bond - prover, 0, 0], prover)
+    let prover_bps = PROVER_REWARD_BPS as i128;
+    let to = if verdict == Verdict::Verified {
+        let prover = share(challenge_bond, prover_bps);
+        [bond + challenge_bond - prover, 0, 0, prover]
     } else {
-        let prover = share(bond, PROVER_REWARD_BPS);
+        let prover = share(bond, prover_bps);
         let split = share(bond, b.cfg.2 as i128);
-        ([0, challenge_bond + split, bond - split - prover], prover)
+        [0, challenge_bond + split, bond - split - prover, prover]
     };
     assert_eq!(
         paid, to,
-        "{at}: {id} paid agent, challenger and treasury wrongly"
+        "{at}: {id} paid agent, challenger, treasury and prover wrongly"
     );
     assert_eq!(
         before.gate_balance - after.gate_balance,
-        to.iter().sum::<i128>() + prover,
+        to.iter().sum::<i128>(),
         "{at}: the gate did not pay out exactly {id}'s two bonds"
     );
 }
@@ -1149,7 +1154,15 @@ fn run_lifecycle(
         &before,
         &run,
     );
-    for (step, action) in actions.iter().enumerate() {
+    // Then every window and proof period ends, and whatever the votes left behind
+    // is settled. Without this a consensus on a provable submission, which has to
+    // wait (#509), would hardly ever settle one.
+    let settle_all = std::iter::once(Action::Advance { secs: 7200 }).chain(
+        (8..8 + max_subs as u8)
+            .flat_map(|sub| [Action::Resolve { sub, zk: false }, Action::Finalize { sub }]),
+    );
+    for (step, action) in actions.into_iter().chain(settle_all).enumerate() {
+        let action = &action;
         run.disputed = before
             .subs
             .iter()
@@ -1180,7 +1193,7 @@ fn run_lifecycle(
         check(step + 1, action, ok, &before, &after, &run);
         if let Some((id, proof, had)) = proof {
             let has = run.payees(id);
-            let paid = [has[0] - had[0], has[1] - had[1], has[2] - had[2]];
+            let paid = std::array::from_fn(|who| has[who] - had[who]);
             let at = format!("step {}, {action:?} (accepted: {ok})", step + 1);
             check_proof(&at, proof, ok, &before, &after, id, paid);
         }
@@ -1222,26 +1235,4 @@ fn proptest_lifecycle_every_token_is_accounted_for_with_proofs() {
             assert!(seen.contains_key(what), "never happened: {what}: {seen:?}");
         }
     }
-}
-
-/// Fails once #509 lands, so that invariant 7 gets switched on.
-#[test]
-fn consensus_waits_for_the_window_is_up_to_date() {
-    let mut run = Run::new(&[100, 100, 100], 1);
-    assert!(run.submit(0, 500, 1000, Some(PROGRAMS[0])));
-    for rex in 0..3 {
-        assert!(run.apply(&Action::Attest {
-            rex,
-            sub: 8,
-            matched: true,
-            honest_hash: true,
-            as_agent: false,
-        }));
-    }
-    run.apply(&Action::Finalize { sub: 8 });
-    let waits = !run.observe(None, None).subs[0].finalized;
-    assert_eq!(
-        CONSENSUS_WAITS_FOR_WINDOW, waits,
-        "set CONSENSUS_WAITS_FOR_WINDOW to {waits}"
-    );
 }

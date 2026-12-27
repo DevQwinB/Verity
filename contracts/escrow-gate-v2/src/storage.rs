@@ -36,20 +36,52 @@ pub enum DataKey {
     /// provable submission was made (#499). Frozen there, so a later registry
     /// change cannot decide that submission's dispute.
     ProofVerifier(u64),
+    /// The prover's share of a forfeited bond (#503) that new submissions
+    /// copy. Set once by the constructor. Kept out of `ConfigRecord`, which
+    /// v1 shares.
+    DefaultProverRewardBps,
+    /// The prover's share a submission copied at `submit`, the only one its
+    /// dispute ever uses.
+    ProverRewardBps(u64),
     /// The RISC Zero `image_id` of the task program a submission committed
     /// to (#495), kept apart from `SubmissionRecord` so the shared struct, and
     /// every integrator that decodes it, stays as it is. Written once by
     /// `submit` and never again.
     ImageId(u64),
+    /// The proof that settled a submission's challenge (#500). Written once, by
+    /// the call that settles it, and absent for every other submission.
+    Proof(u64),
     /// A reviewed task program new submissions may commit to (#496): `true`
     /// while active, `false` once retired. Absent means never registered.
     TaskProgram(BytesN<32>),
 }
 
+/// What a proof established when it settled a challenge (#500). It holds
+/// everything needed to explain the verdict without reading the transaction
+/// that carried the proof.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofRecord {
+    /// The task program that was proven, committed at `submit`.
+    pub image_id: BytesN<32>,
+    /// SHA-256 of the journal bytes, which is what the verifier checked.
+    pub journal_digest: BytesN<32>,
+    /// The output the program really gives. All zeroes means "no output".
+    pub proven_output_hash: BytesN<32>,
+    /// The output the agent claimed.
+    pub claimed_output_hash: BytesN<32>,
+    /// The verifier contract that accepted the proof, frozen at `submit`.
+    pub verifier: Address,
+    /// Whether the challenge was upheld: true exactly when the two hashes differ.
+    pub upheld: bool,
+    /// The ledger timestamp of the settlement.
+    pub verified_at: u64,
+}
+
 // Persistent entries are extended generously on every touch so a submission
 // sitting mid-challenge for days doesn't get archived out from under finalize().
 const BUMP_THRESHOLD: u32 = 100_000;
-const BUMP_TO: u32 = 500_000;
+pub const BUMP_TO: u32 = 500_000;
 
 fn extend(e: &Env, key: &DataKey) {
     e.storage()
@@ -115,6 +147,39 @@ pub fn get_proof_verifier(e: &Env, id: u64) -> Option<Address> {
 pub fn set_proof_verifier(e: &Env, id: u64, verifier: &Address) {
     let key = DataKey::ProofVerifier(id);
     e.storage().persistent().set(&key, verifier);
+    extend(e, &key);
+}
+
+pub fn get_default_prover_reward_bps(e: &Env) -> u32 {
+    e.storage()
+        .instance()
+        .get(&DataKey::DefaultProverRewardBps)
+        .unwrap_or(0)
+}
+
+pub fn set_default_prover_reward_bps(e: &Env, bps: u32) {
+    e.storage()
+        .instance()
+        .set(&DataKey::DefaultProverRewardBps, &bps);
+}
+
+pub fn get_prover_reward_bps(e: &Env, id: u64) -> Option<u32> {
+    e.storage().persistent().get(&DataKey::ProverRewardBps(id))
+}
+
+pub fn set_prover_reward_bps(e: &Env, id: u64, bps: u32) {
+    let key = DataKey::ProverRewardBps(id);
+    e.storage().persistent().set(&key, &bps);
+    extend(e, &key);
+}
+
+pub fn get_proof(e: &Env, id: u64) -> Option<ProofRecord> {
+    e.storage().persistent().get(&DataKey::Proof(id))
+}
+
+pub fn set_proof(e: &Env, id: u64, proof: &ProofRecord) {
+    let key = DataKey::Proof(id);
+    e.storage().persistent().set(&key, proof);
     extend(e, &key);
 }
 
