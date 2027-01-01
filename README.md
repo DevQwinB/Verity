@@ -12,6 +12,8 @@ It is for marketplaces and businesses that pay AI agents for results they cannot
 
 **Entry for Stellar Hacks: Full Orbit.** Stellar testnet only, not audited.
 
+![The proof demo page: the agent that claimed $105.00 lost its deposit, the agent that claimed $1.05 was cleared and paid](docs/images/proof-demo.png)
+
 ## How to run
 
 Needs Node 22.6+ and pnpm 10. No keys, accounts, environment variables, Rust or Docker.
