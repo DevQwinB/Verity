@@ -12,10 +12,19 @@ It is for marketplaces and businesses that pay AI agents for results they cannot
 
 **Entry for Stellar Hacks: Full Orbit.** Stellar testnet only, not audited.
 
+## How to run
+
+Needs Node 22.6+ and pnpm 10. No keys, accounts, environment variables, Rust or Docker.
+
 ```bash
+git clone https://github.com/DevQwinB/Verity.git && cd Verity
 pnpm install
-pnpm demo:proof     # the whole story on testnet, no keys needed, about two minutes
+pnpm demo:proof     # the whole story on testnet, about two minutes
 ```
+
+It creates fresh test accounts, sends 12 real testnet transactions (two are meant to be refused),
+prints each hash, and ends with `all 12 steps as expected`. The contract tests, including real
+proofs on the real verifier, need Rust: `pnpm test:contracts`.
 
 Dispute contract (EscrowGate v2): [`CCAMMACTWSRI46N5H6CKPMTRDXEKDBBTKSUEDICDEQQTP5OUE3VSJCLN`](https://stellar.expert/explorer/testnet/contract/CCAMMACTWSRI46N5H6CKPMTRDXEKDBBTKSUEDICDEQQTP5OUE3VSJCLN)
 Proof checker: [`CDNNYMQI366KG7R2DXH3YDLTRGFWS4ELSFQRMBG52L3M7XOCWX4OQMNA`](https://stellar.expert/explorer/testnet/contract/CDNNYMQI366KG7R2DXH3YDLTRGFWS4ELSFQRMBG52L3M7XOCWX4OQMNA)
@@ -43,7 +52,11 @@ what was merged after it is not in them.
 and only for a program that was reviewed and registered first. In the demo the market data is
 made up, the agents are test accounts rather than AI models, and the proofs were made in advance.
 
-**New since the event opened on 14 December 2026:** the v2 contract, the prover and this demo.
+**New since the event opened on 14 December 2026:** the v2 contract
+([`contracts/escrow-gate-v2`](contracts/escrow-gate-v2)), the prover ([`prover`](prover)) and
+[this demo](examples/proof-settled-dispute), merged from 23 December on, starting at
+[`b13f5ed`](https://github.com/DevQwinB/Verity/commit/b13f5ed). The maintainer and open-source
+contributors built them in public pull requests.
 Everything from here on describes v1, the earlier version: the dashboard and the API still use
 it, and it settles disputes by a bonded vote.
 
@@ -127,7 +140,7 @@ and `backend/src/chain/canonical.ts`.
 | `docs/MAINNET.md` | Mainnet readiness checklist and current blockers |
 | `docs/PROOF_SETTLED_DISPUTES.md` | Design of EscrowGate v2, which settles a challenge by a RISC Zero proof |
 
-## Run it
+## Run v1 locally
 
 Requirements: Node 22.6+, pnpm 10, [stellar-cli](https://developers.stellar.org/docs/tools/cli) 30 or newer.
 Docker is not needed. Rust is needed to deploy contracts (the deploy script
