@@ -277,7 +277,7 @@ async function invokeContract(
   signer: Keypair,
   method: string,
   args: xdr.ScVal[]
-): Promise<{ hash: string; value: unknown }> {
+): Promise<{ hash: string; value: unknown; fee: bigint }> {
   const acc = await soroban.getAccount(signer.publicKey());
   const tx = new TransactionBuilder(acc, { fee: BASE_FEE, networkPassphrase: cfg.network_passphrase })
     .addOperation(new Contract(contractId).call(method, ...args))
@@ -296,7 +296,34 @@ async function invokeContract(
   if (res.status !== "SUCCESS") {
     throw new Error(`tx ${sent.hash} (${method}) failed with status ${res.status}`);
   }
-  return { hash: sent.hash, value: res.returnValue ? scValToNative(res.returnValue) : undefined };
+  return {
+    hash: sent.hash,
+    value: res.returnValue ? scValToNative(res.returnValue) : undefined,
+    fee: res.resultXdr.feeCharged,
+  };
+}
+
+/** `ConsensusAlreadyReached` in contracts/common/src/errors.rs. */
+const CONSENSUS_ALREADY_REACHED = 47;
+
+/** Whether an error from the challenge endpoints means the re-executors reached
+ * consensus before the challenge landed. The build step names the contract
+ * error. The relay only names the failed transaction, so its diagnostic events
+ * are read from the network: any other failure is a real one. */
+async function lostRaceToConsensus(err: unknown): Promise<boolean> {
+  const message = (err as Error).message;
+  if (message.includes("ConsensusAlreadyReached")) return true;
+  const hash = /Transaction ([0-9a-f]{64}) was included but failed on-chain/.exec(message)?.[1];
+  if (!hash) return false;
+  const tx = await soroban.getTransaction(hash);
+  if (tx.status !== "FAILED") return false;
+  return (tx.diagnosticEventsXdr ?? []).some((e) =>
+    e.event.body.v0.topics.some((topic) => {
+      if (topic.type !== "scvError") return false;
+      const error = scValToNative(topic) as { type: string; code: number };
+      return error.type === "contract" && error.code === CONSENSUS_ALREADY_REACHED;
+    })
+  );
 }
 
 /** A scenario does its on-chain work (sequentially: every transaction it
@@ -312,8 +339,6 @@ type Scenario = (ctx: {
 }) => Promise<void | (() => Promise<void>)>;
 
 const ESCROW_AMOUNT = 100n * XLM;
-/** More than any single transaction here pays in network fees. */
-const MAX_FEE = XLM;
 
 interface EscrowFlow {
   escrowContractId: string;
@@ -357,8 +382,8 @@ async function fundAndSubmit(
   console.log(`  create_escrow(#${escrowId}, 100 XLM) tx ${created.hash}`);
 
   const funded = posterBefore - (await readTokenBalance(nativeSacId, poster));
-  if (funded < ESCROW_AMOUNT || funded >= ESCROW_AMOUNT + MAX_FEE) {
-    throw new Error(`expected the poster to pay ${ESCROW_AMOUNT} stroops plus a fee, paid ${funded}`);
+  if (funded !== ESCROW_AMOUNT + created.fee) {
+    throw new Error(`expected the poster to pay ${ESCROW_AMOUNT} stroops plus the ${created.fee} fee, paid ${funded}`);
   }
 
   const { id, chainId } = await submit(
@@ -372,7 +397,7 @@ async function fundAndSubmit(
 
 /** Releases the escrow and checks what each side received. Balances are read
  * immediately around release(), so bonds settled earlier do not count; whoever
- * signed pays the fee and so may be down by up to MAX_FEE. */
+ * signed is also down by exactly the fee the network charged. */
 async function releaseAndExpectBalances(
   flow: EscrowFlow,
   signer: Keypair,
@@ -393,9 +418,9 @@ async function releaseAndExpectBalances(
   for (const side of ["payee", "poster"] as const) {
     const address = flow[side];
     const delta = after[side] - before[side];
-    const fee = address === signer.publicKey() ? MAX_FEE : 0n;
-    if (delta > expected[side] || delta < expected[side] - fee) {
-      throw new Error(`expected the ${side} balance to change by ${expected[side]} stroops, changed by ${delta}`);
+    const fee = address === signer.publicKey() ? released.fee : 0n;
+    if (delta !== expected[side] - fee) {
+      throw new Error(`expected the ${side} balance to change by ${expected[side]} stroops less a ${fee} fee, changed by ${delta}`);
     }
     console.log(`  ${side} balance change: ${delta} stroops`);
   }
@@ -428,21 +453,34 @@ const quorumScenarios: Record<string, Scenario> = {
   },
 
   async "challenged-honest"({ agent, challenger }) {
-    const { id } = await submit(agent, "challenged", {
-      type: "deterministic",
-      functionSource: DOUBLE,
-      input: { n: 4 },
-      claimedOutput: { doubled: 8, source: "replay" },
-    });
-    const built = await call(`/v1/submissions/${id}/challenge`, {
-      token: challenger.token,
-      body: { bond: String(5n * XLM) },
-    });
-    const relayed = await call(`/v1/submissions/${id}/challenge/relay`, {
-      token: challenger.token,
-      body: { signed_transaction_xdr: sign(built.unsigned_transaction_xdr, challenger.keypair) },
-    });
-    console.log(`  open_challenge() tx ${relayed.tx_hash}`);
+    // The fleet is online and a quorum settles honest work within seconds, so
+    // it can beat the challenge. Then there is nothing left to challenge: try
+    // again with new work. Any other failure is a failure.
+    const ATTEMPTS = 4;
+    let id = "";
+    for (let attempt = 1; ; attempt++) {
+      ({ id } = await submit(agent, `challenged-${attempt}`, {
+        type: "deterministic",
+        functionSource: DOUBLE,
+        input: { n: 4 },
+        claimedOutput: { doubled: 8, source: "replay" },
+      }));
+      try {
+        const built = await call(`/v1/submissions/${id}/challenge`, {
+          token: challenger.token,
+          body: { bond: String(5n * XLM) },
+        });
+        const relayed = await call(`/v1/submissions/${id}/challenge/relay`, {
+          token: challenger.token,
+          body: { signed_transaction_xdr: sign(built.unsigned_transaction_xdr, challenger.keypair) },
+        });
+        console.log(`  open_challenge() tx ${relayed.tx_hash}`);
+        break;
+      } catch (err) {
+        if (attempt === ATTEMPTS || !(await lostRaceToConsensus(err))) throw err;
+        console.log(`  consensus came before the challenge (attempt ${attempt}/${ATTEMPTS}); trying new work`);
+      }
+    }
     await waitFor("indexer to record the challenge", 60, async () => (await detail(id)).challenge);
     await expectVerdict(id, "verified", "reexecution_consensus");
     const challenge = (await detail(id)).challenge;
